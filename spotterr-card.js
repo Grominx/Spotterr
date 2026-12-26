@@ -1,4 +1,4 @@
-export const CARD_VERSION = "0.2.0";
+export const CARD_VERSION = "0.3.0";
 const CARD_TAG = "spotterr-card";
 const DEFAULT_TITLE = "Spotterr";
 const DEFAULT_MAX_RESULTS = 8;
@@ -8,6 +8,7 @@ const MAX_MAX_RESULTS = 20;
 const MAX_DETAIL_CONCURRENCY = 3;
 const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w185";
 const SAFE_POSTER_PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
+const SAFE_YOUTUBE_KEY_RE = /^[A-Za-z0-9_-]{6,20}$/;
 
 console.info(
   `%c SPOTTERR %c v${CARD_VERSION} `,
@@ -33,9 +34,21 @@ export function normalizeMaxResults(value) {
 }
 
 /**
+ * Return today's local date as YYYY-MM-DD.
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function getLocalTodayIso(now = new Date()) {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
  * Normalize raw Seerr media status (number or string) to a canonical code.
  * @param {unknown} rawStatus
- * @returns {"unknown" | "pending" | "processing" | "partially_available" | "available" | null}
+ * @returns {"unknown" | "pending" | "processing" | "partially_available" | "available" | "blacklisted" | "deleted" | null}
  */
 export function normalizeMediaStatusCode(rawStatus) {
   if (rawStatus === null || rawStatus === undefined || rawStatus === "") {
@@ -67,130 +80,47 @@ export function normalizeMediaStatusCode(rawStatus) {
   if (normalized === 5 || normalized === "5" || normalized === "available") {
     return "available";
   }
+  if (normalized === 6 || normalized === "6" || normalized === "blacklisted") {
+    return "blacklisted";
+  }
+  if (normalized === 7 || normalized === "7" || normalized === "deleted") {
+    return "deleted";
+  }
 
   return null;
 }
 
 /**
- * Defensively map Seerr media_info.status (numeric or string) to Dutch display info.
+ * Map Seerr status to calm Dutch badge display info.
+ * Status 1/unknown/missing yields null (no badge). Status 7/deleted returns a subtle hint.
  * @param {unknown} rawStatus
- * @param {{ context?: "search" | "requests", showNotDownloaded?: boolean }} [options]
- * @returns {{ code: string, label: string, tone: string } | null}
+ * @returns {{ code: string, label: string, tone: string, title?: string } | null}
  */
-export function mapMediaStatus(rawStatus, options = {}) {
-  const { context = "search", showNotDownloaded = false } = options;
+export function mapMediaStatus(rawStatus) {
   const code = normalizeMediaStatusCode(rawStatus);
 
-  if (code === "pending") {
-    return { code: "pending", label: "In afwachting", tone: "pending" };
+  if (code === "available") {
+    return { code: "available", label: "Op NAS", tone: "success" };
   }
-  if (code === "processing") {
-    return { code: "processing", label: "In behandeling", tone: "warning" };
+  if (code === "pending" || code === "processing") {
+    return { code: "in_queue", label: "In queue", tone: "warning" };
   }
   if (code === "partially_available") {
     return { code: "partially_available", label: "Gedeeltelijk", tone: "partial" };
   }
-  if (code === "available") {
-    return {
-      code: "available",
-      label: context === "requests" ? "Beschikbaar" : "Gedownload",
-      tone: "success",
-    };
+  if (code === "blacklisted") {
+    return { code: "blacklisted", label: "Geblokkeerd", tone: "blocked" };
   }
-  if (showNotDownloaded && (code === null || code === "unknown")) {
-    return { code: "not_downloaded", label: "Niet gedownload", tone: "neutral" };
+  if (code === "deleted") {
+    return {
+      code: "deleted",
+      label: "Eerder op NAS",
+      tone: "hint",
+      title: "Eerder op NAS",
+    };
   }
 
   return null;
-}
-
-/**
- * Map a Seerr request + media status combination to display info and filter bucket.
- * @param {unknown} requestStatus
- * @param {unknown} mediaStatus
- * @returns {{ code: string, label: string, tone: string, filterBucket: string }}
- */
-export function mapRequestStatus(requestStatus, mediaStatus) {
-  const mediaCode = normalizeMediaStatusCode(mediaStatus);
-  const reqNorm =
-    requestStatus === null || requestStatus === undefined || requestStatus === ""
-      ? null
-      : typeof requestStatus === "number"
-        ? requestStatus
-        : String(requestStatus).trim().toLowerCase();
-
-  if (reqNorm === 3 || reqNorm === "3" || reqNorm === "declined") {
-    return {
-      code: "declined",
-      label: "Afgewezen",
-      tone: "error",
-      filterBucket: "other",
-    };
-  }
-  if (reqNorm === 4 || reqNorm === "4" || reqNorm === "failed") {
-    return {
-      code: "failed",
-      label: "Mislukt",
-      tone: "error",
-      filterBucket: "other",
-    };
-  }
-
-  if (mediaCode === "available" || reqNorm === 5 || reqNorm === "5" || reqNorm === "completed") {
-    return {
-      code: "available",
-      label: "Beschikbaar",
-      tone: "success",
-      filterBucket: "available",
-    };
-  }
-  if (reqNorm === 1 || reqNorm === "1" || reqNorm === "pending") {
-    return {
-      code: "pending",
-      label: "In afwachting",
-      tone: "pending",
-      filterBucket: "pending",
-    };
-  }
-  if (mediaCode === "partially_available") {
-    return {
-      code: "partially_available",
-      label: "Gedeeltelijk",
-      tone: "partial",
-      filterBucket: "processing",
-    };
-  }
-  if (mediaCode === "processing") {
-    return {
-      code: "processing",
-      label: "In behandeling",
-      tone: "warning",
-      filterBucket: "processing",
-    };
-  }
-  if (mediaCode === "pending") {
-    return {
-      code: "pending",
-      label: "In afwachting",
-      tone: "pending",
-      filterBucket: "pending",
-    };
-  }
-  if (reqNorm === 2 || reqNorm === "2" || reqNorm === "approved") {
-    return {
-      code: "processing",
-      label: "In behandeling",
-      tone: "warning",
-      filterBucket: "processing",
-    };
-  }
-
-  return {
-    code: "pending",
-    label: "In afwachting",
-    tone: "pending",
-    filterBucket: "pending",
-  };
 }
 
 /**
@@ -259,7 +189,7 @@ function parseVoteAverage(rawScore) {
 }
 
 /**
- * Format TMDB vote average in Dutch notation with 1 decimal (e.g. "★ 7,3").
+ * Format TMDB vote average in Dutch notation with 1 decimal (e.g. "★ 6,8").
  * @param {number | null} score
  * @returns {string}
  */
@@ -271,7 +201,7 @@ export function formatVoteAverage(score) {
 }
 
 /**
- * Format movie runtime in minutes (e.g. "2u 4m" or "45 min").
+ * Format movie runtime in minutes (e.g. "2u 4m" or "55 min").
  * @param {number | null} minutes
  * @returns {string}
  */
@@ -289,39 +219,195 @@ export function formatRuntime(minutes) {
 }
 
 /**
- * Format regular season count in Dutch (e.g. "1 seizoen" or "5 seizoenen").
- * @param {number | null} count
+ * Format released and optional upcoming season counts in Dutch (e.g. "2 seizoenen" or "2 seizoenen (+1 TBA)").
+ * @param {number | null} releasedCount
+ * @param {number} [upcomingCount]
  * @returns {string}
  */
-export function formatSeasonCount(count) {
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1) {
-    return "";
+export function formatSeasonCount(releasedCount, upcomingCount = 0) {
+  const released =
+    typeof releasedCount === "number" && Number.isSafeInteger(releasedCount) && releasedCount >= 0
+      ? releasedCount
+      : null;
+  const upcoming =
+    typeof upcomingCount === "number" && Number.isSafeInteger(upcomingCount) && upcomingCount > 0
+      ? upcomingCount
+      : 0;
+
+  if (released !== null && released > 0) {
+    const base = released === 1 ? "1 seizoen" : `${released} seizoenen`;
+    return upcoming > 0 ? `${base} (+${upcoming} TBA)` : base;
   }
-  return count === 1 ? "1 seizoen" : `${count} seizoenen`;
+  if (upcoming > 0) {
+    return `+${upcoming} TBA`;
+  }
+  return "";
 }
 
 /**
- * Format an ISO date string into a compact Dutch date (e.g. "15 jan 2026").
- * @param {unknown} rawDate
- * @returns {string}
+ * Determine whether a TV season is announced / not yet released.
+ * @param {Record<string, unknown>} season
+ * @param {string} [todayIso]
+ * @returns {{ isUpcoming: boolean, airYear: string }}
  */
-export function formatDutchDate(rawDate) {
-  if (typeof rawDate !== "string" || !rawDate.trim()) {
-    return "";
+export function evaluateSeasonRelease(season, todayIso = getLocalTodayIso()) {
+  const rawAirDate = season?.airDate ?? season?.air_date;
+  const airDate = typeof rawAirDate === "string" ? rawAirDate.trim() : "";
+  const airYear = extractYear(airDate);
+
+  const rawEpCount = season?.episodeCount ?? season?.episode_count;
+  const hasZeroEpisodes =
+    rawEpCount !== undefined &&
+    rawEpCount !== null &&
+    rawEpCount !== "" &&
+    Number(rawEpCount) === 0;
+
+  const isFutureDate =
+    /^\d{4}-\d{2}-\d{2}/.test(airDate) && airDate.slice(0, 10) > todayIso;
+
+  const isUpcoming = !airDate || hasZeroEpisodes || isFutureDate;
+  return { isUpcoming, airYear };
+}
+
+/**
+ * Extract up to 2 genre names from a detail response.
+ * @param {unknown} rawGenres
+ * @returns {string[]}
+ */
+export function extractGenres(rawGenres) {
+  if (!Array.isArray(rawGenres)) {
+    return [];
   }
-  const date = new Date(rawDate);
-  if (Number.isNaN(date.getTime())) {
-    return "";
+  const result = [];
+  const seen = new Set();
+  for (const entry of rawGenres) {
+    const name =
+      typeof entry === "string"
+        ? entry.trim()
+        : entry && typeof entry === "object" && typeof entry.name === "string"
+          ? entry.name.trim()
+          : "";
+    if (!name || seen.has(name.toLowerCase())) {
+      continue;
+    }
+    seen.add(name.toLowerCase());
+    result.push(name);
+    if (result.length >= 2) {
+      break;
+    }
   }
-  try {
-    return new Intl.DateTimeFormat("nl-NL", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    }).format(date);
-  } catch (_err) {
-    return rawDate.slice(0, 10);
+  return result;
+}
+
+/**
+ * Extract top 3 cast member names sorted by order when present.
+ * @param {unknown} rawCredits
+ * @returns {string[]}
+ */
+export function extractTopCast(rawCredits) {
+  const cast =
+    rawCredits && typeof rawCredits === "object" && Array.isArray(rawCredits.cast)
+      ? rawCredits.cast
+      : [];
+  if (cast.length === 0) {
+    return [];
   }
+
+  const indexed = cast.map((member, index) => ({
+    name:
+      member && typeof member === "object" && typeof member.name === "string"
+        ? member.name.trim()
+        : "",
+    order:
+      member &&
+      typeof member === "object" &&
+      typeof member.order === "number" &&
+      Number.isFinite(member.order)
+        ? member.order
+        : Number.MAX_SAFE_INTEGER,
+    index,
+  }));
+
+  indexed.sort((a, b) => a.order - b.order || a.index - b.index);
+
+  const result = [];
+  const seen = new Set();
+  for (const entry of indexed) {
+    if (!entry.name || seen.has(entry.name.toLowerCase())) {
+      continue;
+    }
+    seen.add(entry.name.toLowerCase());
+    result.push(entry.name);
+    if (result.length >= 3) {
+      break;
+    }
+  }
+  return result;
+}
+
+/**
+ * Validate and extract the first YouTube Trailer (or fallback Teaser) URL from relatedVideos.
+ * Strictly requires https://www.youtube.com/ or https://youtu.be/ (or safe YouTube key).
+ * @param {unknown} rawVideos
+ * @returns {string | null}
+ */
+export function extractTrailerUrl(rawVideos) {
+  if (!Array.isArray(rawVideos) || rawVideos.length === 0) {
+    return null;
+  }
+
+  const resolveSafeYoutubeUrl = (video) => {
+    if (!video || typeof video !== "object") {
+      return null;
+    }
+    const site = typeof video.site === "string" ? video.site.trim().toLowerCase() : "";
+    if (site && site !== "youtube") {
+      return null;
+    }
+
+    if (typeof video.url === "string") {
+      const trimmedUrl = video.url.trim();
+      if (
+        trimmedUrl.startsWith("https://www.youtube.com/") ||
+        trimmedUrl.startsWith("https://youtu.be/")
+      ) {
+        try {
+          const parsed = new URL(trimmedUrl);
+          if (
+            parsed.protocol === "https:" &&
+            (parsed.hostname === "www.youtube.com" || parsed.hostname === "youtu.be")
+          ) {
+            return parsed.href;
+          }
+        } catch (_err) {
+          // Fall through to key check
+        }
+      }
+    }
+
+    if (typeof video.key === "string") {
+      const trimmedKey = video.key.trim();
+      if (SAFE_YOUTUBE_KEY_RE.test(trimmedKey)) {
+        return `https://www.youtube.com/watch?v=${trimmedKey}`;
+      }
+    }
+
+    return null;
+  };
+
+  for (const desiredType of ["trailer", "teaser"]) {
+    for (const video of rawVideos) {
+      if (!video || typeof video !== "object") continue;
+      const vType = typeof video.type === "string" ? video.type.trim().toLowerCase() : "";
+      if (vType !== desiredType) continue;
+      const safeUrl = resolveSafeYoutubeUrl(video);
+      if (safeUrl) {
+        return safeUrl;
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -378,7 +464,7 @@ export function normalizeMediaItem(raw) {
   const mediaInfo = raw.media_info ?? raw.mediaInfo ?? null;
   const rawStatus =
     mediaInfo && typeof mediaInfo === "object" ? mediaInfo.status : null;
-  const status = mapMediaStatus(rawStatus, { context: "search" });
+  const status = mapMediaStatus(rawStatus);
 
   return {
     key: `${mediaType}:${mediaId}`,
@@ -390,7 +476,11 @@ export function normalizeMediaItem(raw) {
     overview,
     voteAverage,
     runtime: null,
-    seasonCount: null,
+    releasedSeasonCount: null,
+    upcomingSeasonCount: 0,
+    genres: [],
+    cast: [],
+    trailerUrl: null,
     seasons: null,
     detailLoaded: false,
     rawStatus,
@@ -403,9 +493,10 @@ export function normalizeMediaItem(raw) {
  * Skips non-200 HTTP responses and invalid JSON cleanly.
  * @param {unknown} response
  * @param {"movie" | "tv"} mediaType
+ * @param {string} [todayIso]
  * @returns {object | null}
  */
-export function parseDetailsResponse(response, mediaType) {
+export function parseDetailsResponse(response, mediaType, todayIso = getLocalTodayIso()) {
   if (!response || typeof response !== "object") {
     return null;
   }
@@ -458,6 +549,9 @@ export function parseDetailsResponse(response, mediaType) {
   const voteAverage = parseVoteAverage(data.voteAverage ?? data.vote_average);
   const runtime =
     mediaType === "movie" ? parsePositiveInt(data.runtime) : null;
+  const genres = extractGenres(data.genres);
+  const cast = extractTopCast(data.credits);
+  const trailerUrl = extractTrailerUrl(data.relatedVideos ?? data.related_videos);
 
   const mediaInfo = data.mediaInfo ?? data.media_info ?? null;
   const rawMediaStatus =
@@ -465,7 +559,8 @@ export function parseDetailsResponse(response, mediaType) {
   const mediaStatusCode = normalizeMediaStatusCode(rawMediaStatus);
 
   let seasons = null;
-  let seasonCount = null;
+  let releasedSeasonCount = null;
+  let upcomingSeasonCount = 0;
 
   if (mediaType === "tv") {
     const statusBySeason = new Map();
@@ -488,12 +583,17 @@ export function parseDetailsResponse(response, mediaType) {
     const regularSeasons = [];
     for (const s of rawSeasons) {
       if (!s || typeof s !== "object") continue;
+      // Always filter out Specials (seasonNumber === 0) and invalid numbers
       const num = parsePositiveInt(s.seasonNumber ?? s.season_number);
       if (num === null || seen.has(num)) continue;
       seen.add(num);
+
+      const { isUpcoming, airYear } = evaluateSeasonRelease(s, todayIso);
       regularSeasons.push({
         seasonNumber: num,
         statusCode: statusBySeason.get(num) ?? null,
+        isUpcoming,
+        airYear,
       });
     }
 
@@ -501,9 +601,10 @@ export function parseDetailsResponse(response, mediaType) {
 
     if (regularSeasons.length > 0) {
       seasons = regularSeasons;
-      seasonCount = regularSeasons.length;
+      releasedSeasonCount = regularSeasons.filter((s) => !s.isUpcoming).length;
+      upcomingSeasonCount = regularSeasons.filter((s) => s.isUpcoming).length;
     } else {
-      seasonCount = parsePositiveInt(
+      releasedSeasonCount = parsePositiveInt(
         data.numberOfSeasons ?? data.number_of_seasons
       );
     }
@@ -516,132 +617,44 @@ export function parseDetailsResponse(response, mediaType) {
     overview,
     voteAverage,
     runtime,
+    genres,
+    cast,
+    trailerUrl,
     mediaStatusCode,
     rawMediaStatus,
     seasons,
-    seasonCount,
+    releasedSeasonCount,
+    upcomingSeasonCount,
   };
 }
 
 /**
- * Normalize a single request entry from overseerr.get_requests.
- * @param {Record<string, unknown>} raw
- * @returns {object | null}
+ * Check whether a TV season chip is open and selectable to request.
+ * Open = released and not status 5 (available), 2/3 (in queue), or 6 (blacklisted).
+ * Status 7 (deleted), status 4 (partially_available), status 1 (unknown) and null are open.
+ * @param {{ isUpcoming?: boolean, statusCode?: string | null }} season
+ * @returns {boolean}
  */
-export function normalizeRequestItem(raw) {
-  if (!raw || typeof raw !== "object") {
-    return null;
+export function isSeasonRequestable(season) {
+  if (!season || season.isUpcoming) {
+    return false;
   }
-
-  const media =
-    raw.media && typeof raw.media === "object" ? raw.media : {};
-
-  const rawType =
-    raw.type ??
-    raw.media_type ??
-    raw.mediaType ??
-    media.media_type ??
-    media.mediaType;
-  const mediaType =
-    typeof rawType === "string" ? rawType.trim().toLowerCase() : "";
-  if (mediaType !== "movie" && mediaType !== "tv") {
-    return null;
-  }
-
-  const mediaId = parsePositiveInt(
-    media.tmdb_id ??
-      media.tmdbId ??
-      raw.tmdb_id ??
-      raw.tmdbId ??
-      raw.media_id ??
-      raw.mediaId ??
-      media.id
+  const code = season.statusCode;
+  return (
+    code !== "available" &&
+    code !== "pending" &&
+    code !== "processing" &&
+    code !== "blacklisted"
   );
-
-  const requestId =
-    parsePositiveInt(raw.id ?? raw.request_id ?? raw.requestId) ??
-    mediaId ??
-    0;
-
-  const primaryTitle =
-    mediaType === "movie"
-      ? raw.title ??
-        media.title ??
-        media.original_title ??
-        media.originalTitle ??
-        raw.name ??
-        media.name
-      : raw.name ??
-        media.name ??
-        media.original_name ??
-        media.originalName ??
-        raw.title ??
-        media.title;
-
-  const title =
-    typeof primaryTitle === "string" && primaryTitle.trim()
-      ? primaryTitle.trim()
-      : "";
-
-  const rawDate =
-    mediaType === "movie"
-      ? raw.release_date ??
-        raw.releaseDate ??
-        media.release_date ??
-        media.releaseDate
-      : raw.first_air_date ??
-        raw.firstAirDate ??
-        media.first_air_date ??
-        media.firstAirDate;
-
-  const year = extractYear(rawDate);
-  const posterUrl = buildPosterUrl(
-    raw.poster_path ?? raw.posterPath ?? media.poster_path ?? media.posterPath
-  );
-
-  const seasons = [];
-  if (mediaType === "tv" && Array.isArray(raw.seasons)) {
-    const seen = new Set();
-    for (const entry of raw.seasons) {
-      const num =
-        typeof entry === "object" && entry !== null
-          ? parsePositiveInt(entry.seasonNumber ?? entry.season_number)
-          : parsePositiveInt(entry);
-      if (num !== null && !seen.has(num)) {
-        seen.add(num);
-        seasons.push(num);
-      }
-    }
-    seasons.sort((a, b) => a - b);
-  }
-
-  const createdAtRaw =
-    raw.created_at ?? raw.createdAt ?? raw.updated_at ?? raw.updatedAt ?? "";
-  const createdAtLabel = formatDutchDate(createdAtRaw);
-
-  const statusInfo = mapRequestStatus(raw.status, media.status);
-
-  return {
-    key: `req:${requestId}:${mediaType}:${mediaId ?? "x"}`,
-    mediaKey: mediaId !== null ? `${mediaType}:${mediaId}` : "",
-    requestId,
-    mediaId,
-    mediaType,
-    title,
-    year,
-    posterUrl,
-    seasons,
-    createdAtLabel,
-    status: statusInfo,
-  };
 }
 
 /**
- * Determine whether a search result is fully downloaded (used for subtle dimming).
+ * Determine whether a search result is fully on NAS (used for subtle dimming).
+ * For series, only released regular seasons count (announced/upcoming seasons are ignored).
  * @param {object} item
  * @returns {boolean}
  */
-export function isItemFullyDownloaded(item) {
+export function isItemFullyOnNas(item) {
   if (!item || typeof item !== "object") {
     return false;
   }
@@ -650,7 +663,8 @@ export function isItemFullyDownloaded(item) {
   }
   if (item.mediaType === "tv") {
     if (Array.isArray(item.seasons) && item.seasons.length > 0) {
-      return item.seasons.every((s) => s.statusCode === "available");
+      const released = item.seasons.filter((s) => !s.isUpcoming);
+      return released.length > 0 && released.every((s) => s.statusCode === "available");
     }
     return item.status?.code === "available";
   }
@@ -719,7 +733,7 @@ export function formatSeasonsLabel(seasons) {
 }
 
 /**
- * Format the action button label for chip-selected seasons ("Seizoen 2 aanvragen" or "S2, S3 aanvragen").
+ * Format the central TV action button label for chosen seasons ("Seizoen 2 aanvragen" or "S2, S3 aanvragen").
  * @param {number[]} seasons
  * @returns {string}
  */
@@ -833,6 +847,8 @@ function extractErrorMessage(err, fallback) {
 
 /**
  * Check whether a movie status should disable requesting.
+ * Status 5 (Op NAS), 2/3 (In queue) and 6 (Geblokkeerd) disable requests.
+ * Status 7 (deleted), 4, 1 and null remain requestable.
  * @param {{ code: string } | null} status
  * @returns {boolean}
  */
@@ -841,9 +857,9 @@ function isMovieRequestBlocked(status) {
     return false;
   }
   return (
-    status.code === "pending" ||
-    status.code === "processing" ||
-    status.code === "available"
+    status.code === "available" ||
+    status.code === "in_queue" ||
+    status.code === "blacklisted"
   );
 }
 
@@ -885,48 +901,6 @@ const CARD_STYLES = `
     font-weight: 600;
     line-height: 1.3;
     color: var(--primary-text-color);
-  }
-
-  .tabs-bar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
-    padding: 3px;
-    border-radius: 10px;
-    border: 1px solid var(--divider-color);
-    background: color-mix(in srgb, var(--divider-color) 20%, transparent);
-  }
-
-  .tab-btn {
-    appearance: none;
-    font: inherit;
-    font-size: 0.85rem;
-    font-weight: 500;
-    padding: 7px 10px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary-text-color);
-    cursor: pointer;
-    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-  }
-
-  .tab-btn:hover {
-    color: var(--primary-text-color);
-  }
-
-  .tab-btn[aria-selected="true"] {
-    background: var(--card-background-color, var(--ha-card-background));
-    border-color: color-mix(in srgb, var(--primary-color) 45%, var(--divider-color));
-    color: var(--primary-text-color);
-    font-weight: 600;
-  }
-
-  .tab-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-width: 0;
   }
 
   .search-form {
@@ -1008,6 +982,7 @@ const CARD_STYLES = `
     white-space: nowrap;
     max-width: 100%;
     box-sizing: border-box;
+    text-decoration: none;
     transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   }
 
@@ -1038,6 +1013,12 @@ const CARD_STYLES = `
     text-align: center;
   }
 
+  .btn-muted {
+    border-color: var(--divider-color);
+    background: transparent;
+    color: var(--secondary-text-color);
+  }
+
   .btn-confirm {
     border-color: var(--primary-color);
     background: color-mix(in srgb, var(--primary-color) 22%, transparent);
@@ -1046,14 +1027,6 @@ const CARD_STYLES = `
 
   .btn-confirm:hover:not(:disabled) {
     background: color-mix(in srgb, var(--primary-color) 32%, transparent);
-  }
-
-  .toolbar-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
   }
 
   .filter-bar {
@@ -1163,7 +1136,7 @@ const CARD_STYLES = `
   }
 
   .result-row.is-downloaded .poster-wrap {
-    opacity: 0.6;
+    opacity: 0.58;
   }
 
   .result-row.is-downloaded .result-title {
@@ -1284,12 +1257,6 @@ const CARD_STYLES = `
     background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   }
 
-  .badge-status-pending {
-    color: var(--primary-color);
-    border-color: color-mix(in srgb, var(--primary-color) 55%, transparent);
-    background: color-mix(in srgb, var(--primary-color) 12%, transparent);
-  }
-
   .badge-status-partial {
     color: var(--warning-color);
     border-color: color-mix(in srgb, var(--success-color) 45%, var(--warning-color));
@@ -1302,23 +1269,25 @@ const CARD_STYLES = `
     background: color-mix(in srgb, var(--success-color) 14%, transparent);
   }
 
-  .badge-status-neutral {
-    color: var(--secondary-text-color);
-    border-color: var(--divider-color);
-    background: transparent;
+  .badge-status-blocked {
+    color: var(--error-color);
+    border-color: color-mix(in srgb, var(--error-color) 45%, var(--divider-color));
+    background: color-mix(in srgb, var(--error-color) 10%, transparent);
   }
 
-  .badge-status-error {
-    color: var(--error-color);
-    border-color: color-mix(in srgb, var(--error-color) 55%, transparent);
-    background: color-mix(in srgb, var(--error-color) 12%, transparent);
+  .badge-status-hint {
+    color: var(--secondary-text-color);
+    border-color: var(--divider-color);
+    border-style: dashed;
+    background: transparent;
+    font-weight: 500;
   }
 
   .overview-wrap {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 4px;
     min-width: 0;
   }
 
@@ -1336,6 +1305,42 @@ const CARD_STYLES = `
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .expanded-details {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .cast-line {
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: var(--secondary-text-color);
+    overflow-wrap: anywhere;
+  }
+
+  .trailer-link {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--divider-color);
+    color: var(--primary-text-color);
+    background: color-mix(in srgb, var(--divider-color) 18%, transparent);
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .trailer-link:hover {
+    border-color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 12%, transparent);
   }
 
   .overview-toggle {
@@ -1409,16 +1414,26 @@ const CARD_STYLES = `
     color: var(--primary-text-color);
   }
 
-  .season-chip.is-pending {
-    color: var(--primary-color);
-    border-color: color-mix(in srgb, var(--primary-color) 45%, transparent);
-    background: color-mix(in srgb, var(--primary-color) 10%, transparent);
-  }
-
-  .season-chip.is-processing {
+  .season-chip.is-queued {
     color: var(--warning-color);
     border-color: color-mix(in srgb, var(--warning-color) 50%, transparent);
     background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  }
+
+  .season-chip.is-blocked {
+    color: var(--secondary-text-color);
+    border-color: color-mix(in srgb, var(--error-color) 40%, var(--divider-color));
+    background: color-mix(in srgb, var(--divider-color) 20%, transparent);
+    opacity: 0.7;
+  }
+
+  .season-chip.is-upcoming {
+    color: var(--secondary-text-color);
+    border-color: var(--divider-color);
+    border-style: dotted;
+    background: transparent;
+    opacity: 0.65;
+    font-weight: 500;
   }
 
   .actions-row {
@@ -1513,15 +1528,6 @@ const CARD_STYLES = `
     justify-content: flex-end;
   }
 
-  .request-meta-line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.78rem;
-    color: var(--secondary-text-color);
-  }
-
   @media (max-width: 420px) {
     .card-inner {
       padding: 12px;
@@ -1610,7 +1616,7 @@ export class SpotterrCard extends BaseElement {
             "Optioneel. Laat leeg om automatisch de eerste geladen Seerr-integratie te gebruiken.",
           max_results: "Maximaal aantal getoonde zoekresultaten (1 t/m 20, standaard 8).",
           details_rest_command:
-            "Optioneel. Haalt via Home Assistant rest_command live downloadstatus, metadata en seizoenen op.",
+            "Optioneel. Haalt via Home Assistant rest_command statussen, seizoenen, genres, cast en trailer op.",
         };
         return helpers[schema.name] ?? undefined;
       },
@@ -1634,9 +1640,6 @@ export class SpotterrCard extends BaseElement {
     this._resolvedEntryId = "";
     this._entryError = "";
 
-    this._activeTab = "search";
-
-    // Search tab state
     this._query = "";
     this._lastSearchedQuery = "";
     this._activeFilter = "all";
@@ -1645,15 +1648,6 @@ export class SpotterrCard extends BaseElement {
     this._hasSearched = false;
     this._results = [];
     this._searchRequestSeq = 0;
-
-    // Requests tab state
-    this._requestsLoaded = false;
-    this._requestsDirty = true;
-    this._requestsLoading = false;
-    this._requestsError = "";
-    this._requestsFilter = "all";
-    this._requests = [];
-    this._requestsSeq = 0;
 
     // Session cache for optional rest_command details (`${mediaType}:${mediaId}`)
     this._detailsCache = new Map();
@@ -1664,7 +1658,6 @@ export class SpotterrCard extends BaseElement {
 
     // Mounted DOM row refs for targeted in-place updates during detail enrichment
     this._searchRowEls = new Map();
-    this._requestRowEls = new Map();
 
     this._shellBuilt = false;
     this._refs = {};
@@ -1718,7 +1711,6 @@ export class SpotterrCard extends BaseElement {
     this._renderHeader();
     this._renderEntryBanner();
     this._renderResultsArea();
-    this._renderRequestsArea();
 
     if (!configEntryId && this._hass && !this._autoEntryAttempted) {
       this._resolveConfigEntryId();
@@ -1742,15 +1734,11 @@ export class SpotterrCard extends BaseElement {
   }
 
   getCardSize() {
-    if (this._activeTab === "requests") {
-      const visibleRequests = this._getVisibleRequests().length;
-      return visibleRequests === 0 ? 4 : Math.min(20, 4 + visibleRequests * 2);
-    }
     const visibleCount = this._getVisibleResults().length;
     if (visibleCount === 0) {
       return 3;
     }
-    return Math.min(20, 4 + visibleCount * 2);
+    return Math.min(20, 3 + visibleCount * 2);
   }
 
   connectedCallback() {
@@ -1836,7 +1824,7 @@ export class SpotterrCard extends BaseElement {
         customDraft: "",
         customError: "",
         selectedSeasons: new Set(),
-        overviewExpanded: false,
+        detailsExpanded: false,
         pendingConfirm: null,
         submitting: false,
         successMessage: "",
@@ -1849,15 +1837,6 @@ export class SpotterrCard extends BaseElement {
     return state;
   }
 
-  _clearAllTransientErrors() {
-    this._searchError = "";
-    this._requestsError = "";
-    for (const state of this._itemStates.values()) {
-      state.requestError = "";
-      state.customError = "";
-    }
-  }
-
   _getVisibleResults() {
     const filtered = this._results.filter((item) => {
       if (this._activeFilter === "all") {
@@ -1866,15 +1845,6 @@ export class SpotterrCard extends BaseElement {
       return item.mediaType === this._activeFilter;
     });
     return filtered.slice(0, this._config.max_results);
-  }
-
-  _getVisibleRequests() {
-    return this._requests.filter((req) => {
-      if (this._requestsFilter === "all") {
-        return true;
-      }
-      return req.status.filterBucket === this._requestsFilter;
-    });
   }
 
   _applyDetailsToSearchItem(item, details) {
@@ -1897,6 +1867,15 @@ export class SpotterrCard extends BaseElement {
     if (details.year && !item.year) {
       item.year = details.year;
     }
+    if (Array.isArray(details.genres) && details.genres.length > 0) {
+      item.genres = details.genres;
+    }
+    if (Array.isArray(details.cast) && details.cast.length > 0) {
+      item.cast = details.cast;
+    }
+    if (details.trailerUrl) {
+      item.trailerUrl = details.trailerUrl;
+    }
 
     if (item.mediaType === "movie") {
       if (details.runtime !== null) {
@@ -1905,69 +1884,50 @@ export class SpotterrCard extends BaseElement {
       const effectiveRaw = state.movieRequested
         ? "pending"
         : details.rawMediaStatus ?? item.rawStatus;
-      item.status = mapMediaStatus(effectiveRaw, {
-        context: "search",
-        showNotDownloaded: true,
-      });
+      item.status = mapMediaStatus(effectiveRaw);
     } else if (item.mediaType === "tv") {
-      if (details.seasonCount !== null) {
-        item.seasonCount = details.seasonCount;
+      if (details.releasedSeasonCount !== null) {
+        item.releasedSeasonCount = details.releasedSeasonCount;
       }
+      item.upcomingSeasonCount = details.upcomingSeasonCount ?? 0;
+
       if (Array.isArray(details.seasons) && details.seasons.length > 0) {
         item.seasons = details.seasons.map((s) => {
           const isLocallyRequested = state.localRequestedSeasons.has(s.seasonNumber);
           const effectiveCode =
-            isLocallyRequested && (!s.statusCode || s.statusCode === "unknown" || s.statusCode === "partially_available")
+            isLocallyRequested && isSeasonRequestable(s)
               ? "pending"
               : s.statusCode;
           return {
             seasonNumber: s.seasonNumber,
             statusCode: effectiveCode,
+            isUpcoming: s.isUpcoming,
+            airYear: s.airYear,
           };
         });
 
-        // Remove any chips that are no longer selectable
+        // Remove any chips that are no longer requestable
         for (const selectedNum of Array.from(state.selectedSeasons)) {
           const seasonEntry = item.seasons.find((s) => s.seasonNumber === selectedNum);
-          if (
-            !seasonEntry ||
-            seasonEntry.statusCode === "available" ||
-            seasonEntry.statusCode === "pending" ||
-            seasonEntry.statusCode === "processing"
-          ) {
+          if (!seasonEntry || !isSeasonRequestable(seasonEntry)) {
             state.selectedSeasons.delete(selectedNum);
           }
         }
 
-        if (item.seasons.every((s) => s.statusCode === "available")) {
-          item.status = mapMediaStatus(5, { context: "search" });
+        const released = item.seasons.filter((s) => !s.isUpcoming);
+        if (released.length > 0 && released.every((s) => s.statusCode === "available")) {
+          item.status = mapMediaStatus(5);
         } else {
           const effectiveRaw = details.rawMediaStatus ?? item.rawStatus;
-          item.status = mapMediaStatus(effectiveRaw, { context: "search" });
+          item.status = mapMediaStatus(effectiveRaw);
         }
       } else {
         const effectiveRaw = details.rawMediaStatus ?? item.rawStatus;
-        item.status = mapMediaStatus(effectiveRaw, { context: "search" });
+        item.status = mapMediaStatus(effectiveRaw);
       }
     }
 
     return item;
-  }
-
-  _applyDetailsToRequestItem(req, details) {
-    if (!details) {
-      return req;
-    }
-    if (!req.title && details.title) {
-      req.title = details.title;
-    }
-    if (!req.year && details.year) {
-      req.year = details.year;
-    }
-    if (!req.posterUrl && details.posterUrl) {
-      req.posterUrl = details.posterUrl;
-    }
-    return req;
   }
 
   async _fetchMediaDetails(mediaType, mediaId) {
@@ -2042,31 +2002,6 @@ export class SpotterrCard extends BaseElement {
     });
   }
 
-  async _enrichRequestItems(requests, requestsSeq) {
-    if (!this._isDetailsRestCommandAvailable() || !Array.isArray(requests) || requests.length === 0) {
-      return;
-    }
-
-    const needsEnrichment = requests.filter(
-      (req) => req.mediaId !== null && (!req.title || !req.posterUrl || !req.year)
-    );
-    if (needsEnrichment.length === 0) {
-      return;
-    }
-
-    await runWithConcurrency(needsEnrichment, MAX_DETAIL_CONCURRENCY, async (req) => {
-      if (requestsSeq !== this._requestsSeq) {
-        return;
-      }
-      const details = await this._fetchMediaDetails(req.mediaType, req.mediaId);
-      if (requestsSeq !== this._requestsSeq || !details) {
-        return;
-      }
-      this._applyDetailsToRequestItem(req, details);
-      this._refreshSingleRequestRow(req);
-    });
-  }
-
   _refreshSingleSearchRow(item) {
     const existingRow = this._searchRowEls.get(item.key);
     if (!existingRow || !existingRow.parentNode) {
@@ -2075,16 +2010,6 @@ export class SpotterrCard extends BaseElement {
     const replacement = this._createResultRow(item);
     existingRow.replaceWith(replacement);
     this._searchRowEls.set(item.key, replacement);
-  }
-
-  _refreshSingleRequestRow(req) {
-    const existingRow = this._requestRowEls.get(req.key);
-    if (!existingRow || !existingRow.parentNode) {
-      return;
-    }
-    const replacement = this._createRequestRow(req);
-    existingRow.replaceWith(replacement);
-    this._requestRowEls.set(req.key, replacement);
   }
 
   _ensureShell() {
@@ -2110,37 +2035,7 @@ export class SpotterrCard extends BaseElement {
     const entryBanner = document.createElement("div");
     entryBanner.hidden = true;
 
-    // Top tab bar ("Zoeken" / "Aanvragen")
-    const tabsBar = document.createElement("div");
-    tabsBar.className = "tabs-bar";
-    tabsBar.setAttribute("role", "tablist");
-    tabsBar.setAttribute("aria-label", "Spotterr weergave");
-
-    const tabButtons = new Map();
-    const tabDefs = [
-      { id: "search", label: "Zoeken" },
-      { id: "requests", label: "Aanvragen" },
-    ];
-
-    for (const def of tabDefs) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tab-btn";
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", def.id === this._activeTab ? "true" : "false");
-      btn.textContent = def.label;
-      btn.addEventListener("click", () => {
-        this._switchTab(def.id);
-      });
-      tabsBar.appendChild(btn);
-      tabButtons.set(def.id, btn);
-    }
-
-    // Search panel
-    const searchPanel = document.createElement("div");
-    searchPanel.className = "tab-panel";
-    searchPanel.setAttribute("role", "tabpanel");
-
+    // Search form
     const searchForm = document.createElement("form");
     searchForm.className = "search-form";
     searchForm.addEventListener("submit", (event) => {
@@ -2194,7 +2089,7 @@ export class SpotterrCard extends BaseElement {
     searchForm.appendChild(inputWrap);
     searchForm.appendChild(searchBtn);
 
-    // Search filter chips
+    // Three filter chips: Alles, Series, Films
     const filterBar = document.createElement("div");
     filterBar.className = "filter-bar";
     filterBar.setAttribute("role", "group");
@@ -2228,72 +2123,11 @@ export class SpotterrCard extends BaseElement {
 
     const resultsArea = document.createElement("div");
 
-    searchPanel.appendChild(searchForm);
-    searchPanel.appendChild(filterBar);
-    searchPanel.appendChild(resultsArea);
-
-    // Requests panel ("Aanvragen")
-    const requestsPanel = document.createElement("div");
-    requestsPanel.className = "tab-panel";
-    requestsPanel.setAttribute("role", "tabpanel");
-    requestsPanel.hidden = true;
-
-    const requestsToolbar = document.createElement("div");
-    requestsToolbar.className = "toolbar-row";
-
-    const requestsFilterBar = document.createElement("div");
-    requestsFilterBar.className = "filter-bar";
-    requestsFilterBar.setAttribute("role", "group");
-    requestsFilterBar.setAttribute("aria-label", "Filter aanvragen");
-
-    const requestsFilterButtons = new Map();
-    const requestFilterDefs = [
-      { id: "all", label: "Alles" },
-      { id: "processing", label: "In behandeling" },
-      { id: "pending", label: "In afwachting" },
-      { id: "available", label: "Beschikbaar" },
-    ];
-
-    for (const def of requestFilterDefs) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "chip";
-      chip.textContent = def.label;
-      chip.setAttribute("aria-pressed", def.id === this._requestsFilter ? "true" : "false");
-      chip.addEventListener("click", () => {
-        if (this._requestsFilter === def.id) {
-          return;
-        }
-        this._requestsFilter = def.id;
-        this._renderRequestsFilterChips();
-        this._renderRequestsArea();
-      });
-      requestsFilterBar.appendChild(chip);
-      requestsFilterButtons.set(def.id, chip);
-    }
-
-    const refreshRequestsBtn = document.createElement("button");
-    refreshRequestsBtn.type = "button";
-    refreshRequestsBtn.className = "btn btn-compact";
-    refreshRequestsBtn.textContent = "Verversen";
-    refreshRequestsBtn.setAttribute("aria-label", "Aanvragen verversen");
-    refreshRequestsBtn.addEventListener("click", () => {
-      this._loadRequests(true);
-    });
-
-    requestsToolbar.appendChild(requestsFilterBar);
-    requestsToolbar.appendChild(refreshRequestsBtn);
-
-    const requestsArea = document.createElement("div");
-
-    requestsPanel.appendChild(requestsToolbar);
-    requestsPanel.appendChild(requestsArea);
-
     inner.appendChild(header);
     inner.appendChild(entryBanner);
-    inner.appendChild(tabsBar);
-    inner.appendChild(searchPanel);
-    inner.appendChild(requestsPanel);
+    inner.appendChild(searchForm);
+    inner.appendChild(filterBar);
+    inner.appendChild(resultsArea);
 
     card.appendChild(inner);
     this.shadowRoot.replaceChildren(styleEl, card);
@@ -2302,45 +2136,21 @@ export class SpotterrCard extends BaseElement {
       header,
       titleEl,
       entryBanner,
-      tabButtons,
-      searchPanel,
       searchInput,
       clearBtn,
       searchBtn,
       filterButtons,
       resultsArea,
-      requestsPanel,
-      requestsFilterButtons,
-      refreshRequestsBtn,
-      requestsArea,
     };
     this._shellBuilt = true;
-  }
-
-  _switchTab(tabId) {
-    if (this._activeTab === tabId) {
-      return;
-    }
-    this._activeTab = tabId;
-    this._clearAllTransientErrors();
-    this._renderTabs();
-    this._renderResultsArea();
-    this._renderRequestsArea();
-
-    if (tabId === "requests" && (!this._requestsLoaded || this._requestsDirty)) {
-      this._loadRequests(false);
-    }
   }
 
   _renderAll() {
     this._renderHeader();
     this._renderEntryBanner();
-    this._renderTabs();
     this._updateSearchControls();
     this._renderFilterChips();
-    this._renderRequestsFilterChips();
     this._renderResultsArea();
-    this._renderRequestsArea();
   }
 
   _renderHeader() {
@@ -2367,17 +2177,6 @@ export class SpotterrCard extends BaseElement {
     }
   }
 
-  _renderTabs() {
-    if (!this._shellBuilt) {
-      return;
-    }
-    for (const [id, btn] of this._refs.tabButtons.entries()) {
-      btn.setAttribute("aria-selected", id === this._activeTab ? "true" : "false");
-    }
-    this._refs.searchPanel.hidden = this._activeTab !== "search";
-    this._refs.requestsPanel.hidden = this._activeTab !== "requests";
-  }
-
   _updateSearchControls() {
     if (!this._shellBuilt) {
       return;
@@ -2395,25 +2194,6 @@ export class SpotterrCard extends BaseElement {
     for (const [id, chip] of this._refs.filterButtons.entries()) {
       chip.setAttribute("aria-pressed", id === this._activeFilter ? "true" : "false");
     }
-  }
-
-  _renderRequestsFilterChips() {
-    if (!this._shellBuilt) {
-      return;
-    }
-    for (const [id, chip] of this._refs.requestsFilterButtons.entries()) {
-      chip.setAttribute("aria-pressed", id === this._requestsFilter ? "true" : "false");
-    }
-  }
-
-  _updateRequestsControls() {
-    if (!this._shellBuilt) {
-      return;
-    }
-    this._refs.refreshRequestsBtn.disabled = this._requestsLoading;
-    this._refs.refreshRequestsBtn.textContent = this._requestsLoading
-      ? "Laden..."
-      : "Verversen";
   }
 
   async _ensureEntryIdForAction() {
@@ -2508,84 +2288,6 @@ export class SpotterrCard extends BaseElement {
     }
   }
 
-  async _loadRequests(forceRefresh) {
-    if (!forceRefresh && this._requestsLoading) {
-      return;
-    }
-
-    if (!this._hass || typeof this._hass.callWS !== "function") {
-      this._requestsError = "Geen actieve verbinding met Home Assistant.";
-      this._renderRequestsArea();
-      return;
-    }
-
-    const entryId = await this._ensureEntryIdForAction();
-    if (!entryId) {
-      this._requestsError =
-        this._entryError ||
-        "Selecteer eerst een Seerr-instantie in de kaartinstellingen.";
-      this._renderRequestsArea();
-      return;
-    }
-
-    const reqSeq = ++this._requestsSeq;
-    this._requestsLoading = true;
-    this._requestsError = "";
-    this._updateRequestsControls();
-    this._renderRequestsArea();
-
-    try {
-      const res = await this._hass.callWS({
-        type: "call_service",
-        domain: "overseerr",
-        service: "get_requests",
-        service_data: {
-          config_entry_id: entryId,
-          sort_order: "added",
-        },
-        return_response: true,
-      });
-
-      if (reqSeq !== this._requestsSeq) {
-        return;
-      }
-
-      const rawList = res?.response?.requests ?? res?.requests ?? [];
-      const parsed = Array.isArray(rawList)
-        ? rawList.map((raw) => normalizeRequestItem(raw)).filter(Boolean)
-        : [];
-
-      // Apply already-cached details immediately
-      for (const req of parsed) {
-        if (req.mediaKey && this._detailsCache.has(req.mediaKey)) {
-          this._applyDetailsToRequestItem(req, this._detailsCache.get(req.mediaKey));
-        }
-      }
-
-      this._requests = parsed;
-      this._requestsLoaded = true;
-      this._requestsDirty = false;
-      this._requestsError = "";
-    } catch (err) {
-      if (reqSeq !== this._requestsSeq) {
-        return;
-      }
-      this._requestsError = extractErrorMessage(
-        err,
-        "Kon aanvragen niet ophalen uit Seerr."
-      );
-    } finally {
-      if (reqSeq === this._requestsSeq) {
-        this._requestsLoading = false;
-        this._updateRequestsControls();
-        this._renderRequestsArea();
-        if (!this._requestsError && this._requests.length > 0) {
-          this._enrichRequestItems(this._requests, reqSeq);
-        }
-      }
-    }
-  }
-
   _renderResultsArea() {
     if (!this._shellBuilt) {
       return;
@@ -2650,67 +2352,6 @@ export class SpotterrCard extends BaseElement {
     container.replaceChildren(list);
   }
 
-  _renderRequestsArea() {
-    if (!this._shellBuilt) {
-      return;
-    }
-    const container = this._refs.requestsArea;
-    this._requestRowEls.clear();
-
-    if (this._requestsLoading) {
-      const box = document.createElement("div");
-      box.className = "state-box";
-      const spinner = document.createElement("span");
-      spinner.className = "spinner";
-      spinner.setAttribute("aria-hidden", "true");
-      const label = document.createElement("span");
-      label.textContent = "Aanvragen ophalen...";
-      box.appendChild(spinner);
-      box.appendChild(label);
-      container.replaceChildren(box);
-      return;
-    }
-
-    if (this._requestsError) {
-      const errBox = document.createElement("div");
-      errBox.className = "notice notice-error";
-      errBox.textContent = this._requestsError;
-      container.replaceChildren(errBox);
-      return;
-    }
-
-    if (!this._requestsLoaded) {
-      const box = document.createElement("div");
-      box.className = "state-box";
-      box.textContent = "Open dit tabblad of klik op Verversen om aanvragen te laden.";
-      container.replaceChildren(box);
-      return;
-    }
-
-    const visible = this._getVisibleRequests();
-    if (visible.length === 0) {
-      const box = document.createElement("div");
-      box.className = "state-box";
-      box.textContent =
-        this._requests.length === 0
-          ? "Er zijn nog geen aanvragen gevonden in Seerr."
-          : "Geen aanvragen met deze status.";
-      container.replaceChildren(box);
-      return;
-    }
-
-    const list = document.createElement("div");
-    list.className = "results-list";
-
-    for (const req of visible) {
-      const row = this._createRequestRow(req);
-      this._requestRowEls.set(req.key, row);
-      list.appendChild(row);
-    }
-
-    container.replaceChildren(list);
-  }
-
   _createPosterElement(posterUrl, mediaType, altText) {
     const wrap = document.createElement("div");
     wrap.className = "poster-wrap";
@@ -2757,10 +2398,10 @@ export class SpotterrCard extends BaseElement {
 
   _createResultRow(item) {
     const state = this._getItemState(item.key);
-    const fullyDownloaded = isItemFullyDownloaded(item);
+    const fullyOnNas = isItemFullyOnNas(item);
 
     const row = document.createElement("div");
-    row.className = fullyDownloaded ? "result-row is-downloaded" : "result-row";
+    row.className = fullyOnNas ? "result-row is-downloaded" : "result-row";
 
     row.appendChild(this._createPosterElement(item.posterUrl, item.mediaType, item.title));
 
@@ -2783,7 +2424,7 @@ export class SpotterrCard extends BaseElement {
     }
     body.appendChild(heading);
 
-    // Metadata badges: Serie/Film + status badge + compact metadata (score, runtime/seasons)
+    // Metadata badges: Serie/Film + calm status badge + compact metadata (score, runtime/seasons, genres)
     const badges = document.createElement("div");
     badges.className = "meta-badges";
 
@@ -2796,6 +2437,9 @@ export class SpotterrCard extends BaseElement {
       const statusBadge = document.createElement("span");
       statusBadge.className = `badge badge-status-${item.status.tone}`;
       statusBadge.textContent = item.status.label;
+      if (item.status.title) {
+        statusBadge.title = item.status.title;
+      }
       badges.appendChild(statusBadge);
     }
 
@@ -2810,10 +2454,16 @@ export class SpotterrCard extends BaseElement {
         metaParts.push(runtimeText);
       }
     } else if (item.mediaType === "tv") {
-      const countText = formatSeasonCount(item.seasonCount);
+      const countText = formatSeasonCount(
+        item.releasedSeasonCount,
+        item.upcomingSeasonCount
+      );
       if (countText) {
         metaParts.push(countText);
       }
+    }
+    if (Array.isArray(item.genres) && item.genres.length > 0) {
+      metaParts.push(item.genres.join(" · "));
     }
 
     if (metaParts.length > 0) {
@@ -2835,33 +2485,62 @@ export class SpotterrCard extends BaseElement {
 
     body.appendChild(badges);
 
-    // Expandable overview (default 2 lines with "Meer" / "Minder")
-    if (item.overview) {
+    // Expandable details: overview (clamped 2 lines), cast (top 3), trailer link
+    const hasCast = Array.isArray(item.cast) && item.cast.length > 0;
+    const hasTrailer = Boolean(item.trailerUrl);
+    const hasExpandableContent = Boolean(item.overview) || hasCast || hasTrailer;
+
+    if (hasExpandableContent) {
       const overviewWrap = document.createElement("div");
       overviewWrap.className = "overview-wrap";
 
-      const overviewEl = document.createElement("p");
-      overviewEl.className = state.overviewExpanded
-        ? "result-overview"
-        : "result-overview clamped";
-      overviewEl.textContent = item.overview;
-
-      const toggleOverview = () => {
-        state.overviewExpanded = !state.overviewExpanded;
+      const toggleDetails = () => {
+        state.detailsExpanded = !state.detailsExpanded;
         this._refreshSingleSearchRow(item);
       };
 
-      overviewEl.addEventListener("click", toggleOverview);
+      if (item.overview) {
+        const overviewEl = document.createElement("p");
+        overviewEl.className = state.detailsExpanded
+          ? "result-overview"
+          : "result-overview clamped";
+        overviewEl.textContent = item.overview;
+        overviewEl.addEventListener("click", toggleDetails);
+        overviewWrap.appendChild(overviewEl);
+      }
+
+      if (state.detailsExpanded && (hasCast || hasTrailer)) {
+        const extraDetails = document.createElement("div");
+        extraDetails.className = "expanded-details";
+
+        if (hasCast) {
+          const castLine = document.createElement("div");
+          castLine.className = "cast-line";
+          castLine.textContent = `Cast: ${item.cast.join(", ")}`;
+          extraDetails.appendChild(castLine);
+        }
+
+        if (hasTrailer) {
+          const trailerLink = document.createElement("a");
+          trailerLink.className = "trailer-link";
+          trailerLink.href = item.trailerUrl;
+          trailerLink.target = "_blank";
+          trailerLink.rel = "noopener noreferrer";
+          trailerLink.textContent = "▶ Trailer";
+          extraDetails.appendChild(trailerLink);
+        }
+
+        overviewWrap.appendChild(extraDetails);
+      }
 
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
       toggleBtn.className = "overview-toggle";
-      toggleBtn.textContent = state.overviewExpanded ? "Minder" : "Meer";
-      toggleBtn.setAttribute("aria-expanded", state.overviewExpanded ? "true" : "false");
-      toggleBtn.addEventListener("click", toggleOverview);
-
-      overviewWrap.appendChild(overviewEl);
+      toggleBtn.textContent = state.detailsExpanded ? "Minder" : "Meer";
+      toggleBtn.setAttribute("aria-expanded", state.detailsExpanded ? "true" : "false");
+      toggleBtn.addEventListener("click", toggleDetails);
       overviewWrap.appendChild(toggleBtn);
+
       body.appendChild(overviewWrap);
     }
 
@@ -2883,21 +2562,32 @@ export class SpotterrCard extends BaseElement {
         const sNum = season.seasonNumber;
         const sCode = season.statusCode;
 
-        if (sCode === "available") {
+        if (season.isUpcoming) {
+          chip.className = "season-chip is-upcoming";
+          chip.textContent = season.airYear
+            ? `S${sNum} · ${season.airYear}`
+            : `S${sNum} · TBA`;
+          chip.disabled = true;
+          chip.title = "Nog niet uitgebracht";
+          chip.setAttribute("aria-label", `Seizoen ${sNum} nog niet uitgebracht`);
+        } else if (sCode === "available") {
           chip.className = "season-chip is-available";
           chip.textContent = `S${sNum} ✓`;
           chip.disabled = true;
-          chip.setAttribute("aria-label", `Seizoen ${sNum} gedownload`);
-        } else if (sCode === "pending") {
-          chip.className = "season-chip is-pending";
+          chip.title = "Op NAS";
+          chip.setAttribute("aria-label", `Seizoen ${sNum} op NAS`);
+        } else if (sCode === "pending" || sCode === "processing") {
+          chip.className = "season-chip is-queued";
           chip.textContent = `S${sNum} ⏳`;
           chip.disabled = true;
-          chip.setAttribute("aria-label", `Seizoen ${sNum} in afwachting`);
-        } else if (sCode === "processing") {
-          chip.className = "season-chip is-processing";
-          chip.textContent = `S${sNum} ⏳`;
+          chip.title = "In queue";
+          chip.setAttribute("aria-label", `Seizoen ${sNum} in queue`);
+        } else if (sCode === "blacklisted") {
+          chip.className = "season-chip is-blocked";
+          chip.textContent = `S${sNum}`;
           chip.disabled = true;
-          chip.setAttribute("aria-label", `Seizoen ${sNum} in behandeling`);
+          chip.title = "Geblokkeerd";
+          chip.setAttribute("aria-label", `Seizoen ${sNum} geblokkeerd`);
         } else {
           const isSelected = state.selectedSeasons.has(sNum);
           const isPartial = sCode === "partially_available";
@@ -2909,6 +2599,11 @@ export class SpotterrCard extends BaseElement {
               ? "season-chip is-selected"
               : "season-chip";
           chip.textContent = isPartial ? `S${sNum} ~` : `S${sNum}`;
+          if (isPartial) {
+            chip.title = "Gedeeltelijk op NAS";
+          } else if (sCode === "deleted") {
+            chip.title = "Eerder op NAS";
+          }
           chip.disabled = state.submitting;
           chip.setAttribute("aria-pressed", isSelected ? "true" : "false");
           chip.addEventListener("click", () => {
@@ -2940,17 +2635,23 @@ export class SpotterrCard extends BaseElement {
       requestBtn.className = "btn btn-primary btn-compact";
 
       const blockedByStatus = isMovieRequestBlocked(item.status);
-      if (item.status?.code === "available") {
-        requestBtn.textContent = "Al gedownload";
+      if (state.movieRequested || item.status?.code === "in_queue") {
+        requestBtn.textContent = "In queue";
         requestBtn.disabled = true;
-      } else if (state.movieRequested) {
-        requestBtn.textContent = "Aangevraagd";
+      } else if (item.status?.code === "available") {
+        requestBtn.textContent = "Op NAS";
+        requestBtn.disabled = true;
+      } else if (item.status?.code === "blacklisted") {
+        requestBtn.textContent = "Geblokkeerd";
         requestBtn.disabled = true;
       } else if (blockedByStatus) {
         requestBtn.textContent = item.status.label;
         requestBtn.disabled = true;
       } else {
         requestBtn.textContent = "Aanvragen";
+        if (item.status?.code === "deleted") {
+          requestBtn.title = "Eerder op NAS";
+        }
         requestBtn.disabled = state.submitting;
         requestBtn.addEventListener("click", () => {
           state.requestError = "";
@@ -2960,24 +2661,71 @@ export class SpotterrCard extends BaseElement {
         });
       }
       actionsRow.appendChild(requestBtn);
+    } else if (hasSeasonChips) {
+      // TV series with season list: ONE central action button below the chips
+      const selectedSorted = Array.from(state.selectedSeasons).sort((a, b) => a - b);
+      const releasedSeasons = item.seasons.filter((s) => !s.isUpcoming);
+      const season1Entry = item.seasons.find((s) => s.seasonNumber === 1);
+      const season1Open = Boolean(season1Entry && isSeasonRequestable(season1Entry));
+      const allReleasedOnNas =
+        releasedSeasons.length > 0 &&
+        releasedSeasons.every((s) => s.statusCode === "available");
+      const allReleasedBlocked =
+        releasedSeasons.length > 0 &&
+        releasedSeasons.every((s) => s.statusCode === "blacklisted");
+
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+
+      if (selectedSorted.length > 0) {
+        actionBtn.className = "btn btn-primary btn-compact";
+        actionBtn.textContent = formatSelectedSeasonsButtonLabel(selectedSorted);
+        actionBtn.disabled = state.submitting;
+        actionBtn.addEventListener("click", () => {
+          state.requestError = "";
+          state.successMessage = "";
+          state.pendingConfirm = { seasons: selectedSorted };
+          this._refreshSingleSearchRow(item);
+        });
+      } else if (season1Open) {
+        actionBtn.className = "btn btn-primary btn-compact";
+        actionBtn.textContent = "Seizoen 1 aanvragen";
+        actionBtn.disabled = state.submitting;
+        actionBtn.addEventListener("click", () => {
+          state.requestError = "";
+          state.successMessage = "";
+          state.pendingConfirm = { seasons: [1] };
+          this._refreshSingleSearchRow(item);
+        });
+      } else {
+        actionBtn.className = "btn btn-muted btn-compact";
+        actionBtn.disabled = true;
+        if (allReleasedOnNas) {
+          actionBtn.textContent = "Alles op NAS";
+        } else if (allReleasedBlocked) {
+          actionBtn.textContent = "Geblokkeerd";
+        } else if (releasedSeasons.length === 0) {
+          actionBtn.textContent = "Nog niet uitgebracht";
+        } else {
+          actionBtn.textContent = "Kies een seizoen";
+        }
+      }
+
+      actionsRow.appendChild(actionBtn);
     } else {
-      // TV series: Season 1 primary + either selected chips button OR manual fallback (no bulk all-seasons option)
-      const season1Entry = hasSeasonChips
-        ? item.seasons.find((s) => s.seasonNumber === 1)
-        : null;
-      const season1Status =
-        season1Entry?.statusCode ??
-        (state.localRequestedSeasons.has(1) ? "pending" : null);
+      // Fallback without rest_command or season list: Season 1 + manual Ander seizoen
+      const isSeriesBlocked = item.status?.code === "blacklisted";
+      const season1LocallyQueued = state.localRequestedSeasons.has(1);
 
       const season1Btn = document.createElement("button");
       season1Btn.type = "button";
       season1Btn.className = "btn btn-primary btn-compact";
 
-      if (season1Status === "available") {
-        season1Btn.textContent = "S1 gedownload";
+      if (isSeriesBlocked) {
+        season1Btn.textContent = "Geblokkeerd";
         season1Btn.disabled = true;
-      } else if (season1Status === "pending" || season1Status === "processing") {
-        season1Btn.textContent = "S1 aangevraagd";
+      } else if (season1LocallyQueued) {
+        season1Btn.textContent = "S1 in queue";
         season1Btn.disabled = true;
       } else {
         season1Btn.textContent = "Seizoen 1";
@@ -2993,24 +2741,7 @@ export class SpotterrCard extends BaseElement {
       }
       actionsRow.appendChild(season1Btn);
 
-      if (hasSeasonChips) {
-        const selectedSorted = Array.from(state.selectedSeasons).sort((a, b) => a - b);
-        if (selectedSorted.length > 0) {
-          const requestSelectedBtn = document.createElement("button");
-          requestSelectedBtn.type = "button";
-          requestSelectedBtn.className = "btn btn-primary btn-compact";
-          requestSelectedBtn.textContent = formatSelectedSeasonsButtonLabel(selectedSorted);
-          requestSelectedBtn.disabled = state.submitting;
-          requestSelectedBtn.addEventListener("click", () => {
-            state.requestError = "";
-            state.successMessage = "";
-            state.pendingConfirm = { seasons: selectedSorted };
-            this._refreshSingleSearchRow(item);
-          });
-          actionsRow.appendChild(requestSelectedBtn);
-        }
-      } else {
-        // Fallback manual input button when rest_command is unavailable or returns no seasons
+      if (!isSeriesBlocked) {
         const otherSeasonBtn = document.createElement("button");
         otherSeasonBtn.type = "button";
         otherSeasonBtn.className = "btn btn-compact";
@@ -3173,80 +2904,6 @@ export class SpotterrCard extends BaseElement {
     return row;
   }
 
-  _createRequestRow(req) {
-    const row = document.createElement("div");
-    row.className = "result-row";
-
-    const fallbackTitle =
-      req.mediaId !== null
-        ? `${req.mediaType === "tv" ? "Serie" : "Film"} #${req.mediaId}`
-        : "Onbekende titel";
-    const displayTitle = req.title || fallbackTitle;
-
-    row.appendChild(this._createPosterElement(req.posterUrl, req.mediaType, displayTitle));
-
-    const body = document.createElement("div");
-    body.className = "result-body";
-
-    const heading = document.createElement("div");
-    heading.className = "result-heading";
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "result-title";
-    titleSpan.textContent = displayTitle;
-    heading.appendChild(titleSpan);
-
-    if (req.year) {
-      const yearSpan = document.createElement("span");
-      yearSpan.className = "result-year";
-      yearSpan.textContent = req.year;
-      heading.appendChild(yearSpan);
-    }
-    body.appendChild(heading);
-
-    const badges = document.createElement("div");
-    badges.className = "meta-badges";
-
-    const typeBadge = document.createElement("span");
-    typeBadge.className = "badge";
-    typeBadge.textContent = req.mediaType === "tv" ? "Serie" : "Film";
-    badges.appendChild(typeBadge);
-
-    const statusBadge = document.createElement("span");
-    statusBadge.className = `badge badge-status-${req.status.tone}`;
-    statusBadge.textContent = req.status.label;
-    badges.appendChild(statusBadge);
-
-    body.appendChild(badges);
-
-    const infoParts = [];
-    if (req.mediaType === "tv" && req.seasons.length > 0) {
-      infoParts.push(formatSeasonsLabel(req.seasons));
-    }
-    if (req.createdAtLabel) {
-      infoParts.push(`Aangevraagd op ${req.createdAtLabel}`);
-    }
-
-    if (infoParts.length > 0) {
-      const metaLine = document.createElement("div");
-      metaLine.className = "request-meta-line";
-      infoParts.forEach((part, idx) => {
-        if (idx > 0) {
-          const dot = document.createElement("span");
-          dot.className = "meta-dot";
-          dot.textContent = "•";
-          metaLine.appendChild(dot);
-        }
-        const span = document.createElement("span");
-        span.textContent = part;
-        metaLine.appendChild(span);
-      });
-      body.appendChild(metaLine);
-    }
-
-    row.appendChild(body);
-    return row;
-  }
-
   _updateLocalStatusAfterRequest(item, payload) {
     const state = this._getItemState(item.key);
     const cached = this._detailsCache.get(item.key);
@@ -3254,10 +2911,7 @@ export class SpotterrCard extends BaseElement {
     if (item.mediaType === "movie") {
       state.movieRequested = true;
       item.rawStatus = "pending";
-      item.status = mapMediaStatus("pending", {
-        context: "search",
-        showNotDownloaded: item.detailLoaded,
-      });
+      item.status = mapMediaStatus("pending");
       if (cached) {
         cached.rawMediaStatus = "pending";
         cached.mediaStatusCode = "pending";
@@ -3268,29 +2922,25 @@ export class SpotterrCard extends BaseElement {
     if (item.mediaType === "tv" && Array.isArray(payload.seasons)) {
       for (const sNum of payload.seasons) {
         state.localRequestedSeasons.add(sNum);
-        state.selectedSeasons.delete(sNum);
       }
+      state.selectedSeasons.clear();
 
       if (Array.isArray(item.seasons)) {
         item.seasons = item.seasons.map((s) =>
-          payload.seasons.includes(s.seasonNumber) &&
-          s.statusCode !== "available" &&
-          s.statusCode !== "processing"
+          payload.seasons.includes(s.seasonNumber) && isSeasonRequestable(s)
             ? { ...s, statusCode: "pending" }
             : s
         );
       }
 
-      if (!item.status || item.status.code === "not_downloaded") {
+      if (!item.status || item.status.code === "deleted") {
         item.rawStatus = "pending";
-        item.status = mapMediaStatus("pending", { context: "search" });
+        item.status = mapMediaStatus("pending");
       }
 
       if (cached && Array.isArray(cached.seasons)) {
         cached.seasons = cached.seasons.map((s) =>
-          payload.seasons.includes(s.seasonNumber) &&
-          s.statusCode !== "available" &&
-          s.statusCode !== "processing"
+          payload.seasons.includes(s.seasonNumber) && isSeasonRequestable(s)
             ? { ...s, statusCode: "pending" }
             : s
         );
@@ -3362,7 +3012,6 @@ export class SpotterrCard extends BaseElement {
       state.requestError = "";
 
       this._updateLocalStatusAfterRequest(item, payload);
-      this._requestsDirty = true;
 
       if (item.mediaType === "tv") {
         state.successMessage = `${formatSeasonsLabel(payload.seasons)} aangevraagd`;
