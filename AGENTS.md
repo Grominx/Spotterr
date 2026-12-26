@@ -12,5 +12,7 @@ Deze richtlijnen gelden blijvend voor elke wijziging in deze repository:
 - **Puur ES Module JavaScript:** schrijf standaard modern JavaScript (ES Module Web Component) zonder externe npm-dependencies en zonder build-stap.
 - **Veilige DOM-opbouw:** bouw alle DOM-elementen veilig op (`createElement`, `textContent`) of pas strikte HTML-escaping toe voor alle data uit API-antwoorden. Gebruik nooit ongeschoonde `innerHTML`-injectie.
 - **Geen "Alle seizoenen"-knop:** behoud voor series de nadruk op *Seizoen 1* en gericht losse seizoenen kiezen met verplichte inline bevestiging.
+- **Aangekondigde seizoenen:** filter Specials (`seasonNumber === 0`) altijd weg en herken nog niet uitgebrachte seizoenen (`!airDate`, `episodeCount === 0`, of `airDate` na vandaag) als gedimde, niet-klikbare chips (`S{n} · {jaar}` / `S{n} · TBA`) die niet meetellen voor het dimmen van een serie.
+- **Status 7 (`deleted`):** behandel status `7` (*deleted*) als niet op NAS aanwezig en dus gewoon weer aanvraagbaar (met hooguit een subtiele hint/tooltip *Eerder op NAS*).
 - **Harde veiligheidsrem bij series:** verstuur bij `media_type === "tv"` nooit een `overseerr.request_media`-aanroep zonder een niet-lege `seasons`-array van positieve gehele getallen (`>= 1`). Gooi anders direct een fout vóór de WebSocket-aanroep.
-- **Altijd `return_response: true`:** geef bij zowel `overseerr.request_media` als `overseerr.get_requests` (en bij `overseerr.search_media` en `rest_command`) altijd `return_response: true` mee in de `hass.callWS`-aanroep.
+- **Altijd `return_response: true`:** geef bij `overseerr.request_media` (en bij `overseerr.search_media` en `rest_command`) altijd `return_response: true` mee in de `hass.callWS`-aanroep.
