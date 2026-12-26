@@ -1,9 +1,11 @@
-export const CARD_VERSION = "0.1.0";
+export const CARD_VERSION = "0.2.0";
 const CARD_TAG = "spotterr-card";
 const DEFAULT_TITLE = "Spotterr";
 const DEFAULT_MAX_RESULTS = 8;
+const DEFAULT_DETAILS_REST_COMMAND = "spotterr_media_details";
 const MIN_MAX_RESULTS = 1;
 const MAX_MAX_RESULTS = 20;
+const MAX_DETAIL_CONCURRENCY = 3;
 const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w185";
 const SAFE_POSTER_PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
 
@@ -31,11 +33,11 @@ export function normalizeMaxResults(value) {
 }
 
 /**
- * Defensively map Seerr media_info.status (numeric or string) to Dutch display info.
+ * Normalize raw Seerr media status (number or string) to a canonical code.
  * @param {unknown} rawStatus
- * @returns {{ code: string, label: string, tone: string } | null}
+ * @returns {"unknown" | "pending" | "processing" | "partially_available" | "available" | null}
  */
-export function mapMediaStatus(rawStatus) {
+export function normalizeMediaStatusCode(rawStatus) {
   if (rawStatus === null || rawStatus === undefined || rawStatus === "") {
     return null;
   }
@@ -45,11 +47,14 @@ export function mapMediaStatus(rawStatus) {
       ? rawStatus
       : String(rawStatus).trim().toLowerCase();
 
+  if (normalized === 1 || normalized === "1" || normalized === "unknown") {
+    return "unknown";
+  }
   if (normalized === 2 || normalized === "2" || normalized === "pending") {
-    return { code: "pending", label: "In afwachting", tone: "warning" };
+    return "pending";
   }
   if (normalized === 3 || normalized === "3" || normalized === "processing") {
-    return { code: "processing", label: "In behandeling", tone: "warning" };
+    return "processing";
   }
   if (
     normalized === 4 ||
@@ -57,13 +62,135 @@ export function mapMediaStatus(rawStatus) {
     normalized === "partially_available" ||
     normalized === "partially available"
   ) {
-    return { code: "partially_available", label: "Gedeeltelijk", tone: "info" };
+    return "partially_available";
   }
   if (normalized === 5 || normalized === "5" || normalized === "available") {
-    return { code: "available", label: "Beschikbaar", tone: "success" };
+    return "available";
   }
 
   return null;
+}
+
+/**
+ * Defensively map Seerr media_info.status (numeric or string) to Dutch display info.
+ * @param {unknown} rawStatus
+ * @param {{ context?: "search" | "requests", showNotDownloaded?: boolean }} [options]
+ * @returns {{ code: string, label: string, tone: string } | null}
+ */
+export function mapMediaStatus(rawStatus, options = {}) {
+  const { context = "search", showNotDownloaded = false } = options;
+  const code = normalizeMediaStatusCode(rawStatus);
+
+  if (code === "pending") {
+    return { code: "pending", label: "In afwachting", tone: "pending" };
+  }
+  if (code === "processing") {
+    return { code: "processing", label: "In behandeling", tone: "warning" };
+  }
+  if (code === "partially_available") {
+    return { code: "partially_available", label: "Gedeeltelijk", tone: "partial" };
+  }
+  if (code === "available") {
+    return {
+      code: "available",
+      label: context === "requests" ? "Beschikbaar" : "Gedownload",
+      tone: "success",
+    };
+  }
+  if (showNotDownloaded && (code === null || code === "unknown")) {
+    return { code: "not_downloaded", label: "Niet gedownload", tone: "neutral" };
+  }
+
+  return null;
+}
+
+/**
+ * Map a Seerr request + media status combination to display info and filter bucket.
+ * @param {unknown} requestStatus
+ * @param {unknown} mediaStatus
+ * @returns {{ code: string, label: string, tone: string, filterBucket: string }}
+ */
+export function mapRequestStatus(requestStatus, mediaStatus) {
+  const mediaCode = normalizeMediaStatusCode(mediaStatus);
+  const reqNorm =
+    requestStatus === null || requestStatus === undefined || requestStatus === ""
+      ? null
+      : typeof requestStatus === "number"
+        ? requestStatus
+        : String(requestStatus).trim().toLowerCase();
+
+  if (reqNorm === 3 || reqNorm === "3" || reqNorm === "declined") {
+    return {
+      code: "declined",
+      label: "Afgewezen",
+      tone: "error",
+      filterBucket: "other",
+    };
+  }
+  if (reqNorm === 4 || reqNorm === "4" || reqNorm === "failed") {
+    return {
+      code: "failed",
+      label: "Mislukt",
+      tone: "error",
+      filterBucket: "other",
+    };
+  }
+
+  if (mediaCode === "available" || reqNorm === 5 || reqNorm === "5" || reqNorm === "completed") {
+    return {
+      code: "available",
+      label: "Beschikbaar",
+      tone: "success",
+      filterBucket: "available",
+    };
+  }
+  if (reqNorm === 1 || reqNorm === "1" || reqNorm === "pending") {
+    return {
+      code: "pending",
+      label: "In afwachting",
+      tone: "pending",
+      filterBucket: "pending",
+    };
+  }
+  if (mediaCode === "partially_available") {
+    return {
+      code: "partially_available",
+      label: "Gedeeltelijk",
+      tone: "partial",
+      filterBucket: "processing",
+    };
+  }
+  if (mediaCode === "processing") {
+    return {
+      code: "processing",
+      label: "In behandeling",
+      tone: "warning",
+      filterBucket: "processing",
+    };
+  }
+  if (mediaCode === "pending") {
+    return {
+      code: "pending",
+      label: "In afwachting",
+      tone: "pending",
+      filterBucket: "pending",
+    };
+  }
+  if (reqNorm === 2 || reqNorm === "2" || reqNorm === "approved") {
+    return {
+      code: "processing",
+      label: "In behandeling",
+      tone: "warning",
+      filterBucket: "processing",
+    };
+  }
+
+  return {
+    code: "pending",
+    label: "In afwachting",
+    tone: "pending",
+    filterBucket: "pending",
+  };
 }
 
 /**
@@ -116,6 +243,88 @@ function parsePositiveInt(rawId) {
 }
 
 /**
+ * Parse a positive finite vote average.
+ * @param {unknown} rawScore
+ * @returns {number | null}
+ */
+function parseVoteAverage(rawScore) {
+  if (rawScore === null || rawScore === undefined || rawScore === "") {
+    return null;
+  }
+  const num = Number(rawScore);
+  if (!Number.isFinite(num) || num <= 0) {
+    return null;
+  }
+  return num;
+}
+
+/**
+ * Format TMDB vote average in Dutch notation with 1 decimal (e.g. "★ 7,3").
+ * @param {number | null} score
+ * @returns {string}
+ */
+export function formatVoteAverage(score) {
+  if (typeof score !== "number" || !Number.isFinite(score) || score <= 0) {
+    return "";
+  }
+  return `★ ${score.toFixed(1).replace(".", ",")}`;
+}
+
+/**
+ * Format movie runtime in minutes (e.g. "2u 4m" or "45 min").
+ * @param {number | null} minutes
+ * @returns {string}
+ */
+export function formatRuntime(minutes) {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < 1) {
+    return "";
+  }
+  const total = Math.round(minutes);
+  if (total < 60) {
+    return `${total} min`;
+  }
+  const hours = Math.floor(total / 60);
+  const rem = total % 60;
+  return rem > 0 ? `${hours}u ${rem}m` : `${hours}u`;
+}
+
+/**
+ * Format regular season count in Dutch (e.g. "1 seizoen" or "5 seizoenen").
+ * @param {number | null} count
+ * @returns {string}
+ */
+export function formatSeasonCount(count) {
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1) {
+    return "";
+  }
+  return count === 1 ? "1 seizoen" : `${count} seizoenen`;
+}
+
+/**
+ * Format an ISO date string into a compact Dutch date (e.g. "15 jan 2026").
+ * @param {unknown} rawDate
+ * @returns {string}
+ */
+export function formatDutchDate(rawDate) {
+  if (typeof rawDate !== "string" || !rawDate.trim()) {
+    return "";
+  }
+  const date = new Date(rawDate);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  try {
+    return new Intl.DateTimeFormat("nl-NL", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(date);
+  } catch (_err) {
+    return rawDate.slice(0, 10);
+  }
+}
+
+/**
  * Normalize a raw Seerr search result item, supporting both snake_case and camelCase fields.
  * Filters out "person" items and items without a valid movie/tv type or numeric ID.
  * @param {Record<string, unknown>} raw
@@ -165,10 +374,11 @@ export function normalizeMediaItem(raw) {
   const year = extractYear(rawDate);
   const posterUrl = buildPosterUrl(raw.poster_path ?? raw.posterPath);
   const overview = typeof raw.overview === "string" ? raw.overview.trim() : "";
+  const voteAverage = parseVoteAverage(raw.vote_average ?? raw.voteAverage);
   const mediaInfo = raw.media_info ?? raw.mediaInfo ?? null;
-  const status = mapMediaStatus(
-    mediaInfo && typeof mediaInfo === "object" ? mediaInfo.status : null
-  );
+  const rawStatus =
+    mediaInfo && typeof mediaInfo === "object" ? mediaInfo.status : null;
+  const status = mapMediaStatus(rawStatus, { context: "search" });
 
   return {
     key: `${mediaType}:${mediaId}`,
@@ -178,8 +388,273 @@ export function normalizeMediaItem(raw) {
     year,
     posterUrl,
     overview,
+    voteAverage,
+    runtime: null,
+    seasonCount: null,
+    seasons: null,
+    detailLoaded: false,
+    rawStatus,
     status,
   };
+}
+
+/**
+ * Defensively parse a rest_command details response from Home Assistant.
+ * Skips non-200 HTTP responses and invalid JSON cleanly.
+ * @param {unknown} response
+ * @param {"movie" | "tv"} mediaType
+ * @returns {object | null}
+ */
+export function parseDetailsResponse(response, mediaType) {
+  if (!response || typeof response !== "object") {
+    return null;
+  }
+
+  const payload =
+    response.response && typeof response.response === "object"
+      ? response.response
+      : response;
+
+  const httpStatus = payload.status;
+  if (httpStatus !== undefined && Number(httpStatus) !== 200) {
+    return null;
+  }
+
+  const rawContent = payload.content;
+  if (rawContent === undefined || rawContent === null || rawContent === "") {
+    return null;
+  }
+
+  let data = rawContent;
+  if (typeof rawContent === "string") {
+    try {
+      data = JSON.parse(rawContent);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  const primaryTitle =
+    mediaType === "movie"
+      ? data.title ?? data.originalTitle ?? data.original_title ?? data.name
+      : data.name ?? data.originalName ?? data.original_name ?? data.title;
+  const title =
+    typeof primaryTitle === "string" && primaryTitle.trim()
+      ? primaryTitle.trim()
+      : "";
+
+  const rawDate =
+    mediaType === "movie"
+      ? data.releaseDate ?? data.release_date ?? data.firstAirDate ?? data.first_air_date
+      : data.firstAirDate ?? data.first_air_date ?? data.releaseDate ?? data.release_date;
+
+  const year = extractYear(rawDate);
+  const posterUrl = buildPosterUrl(data.posterPath ?? data.poster_path);
+  const overview = typeof data.overview === "string" ? data.overview.trim() : "";
+  const voteAverage = parseVoteAverage(data.voteAverage ?? data.vote_average);
+  const runtime =
+    mediaType === "movie" ? parsePositiveInt(data.runtime) : null;
+
+  const mediaInfo = data.mediaInfo ?? data.media_info ?? null;
+  const rawMediaStatus =
+    mediaInfo && typeof mediaInfo === "object" ? mediaInfo.status : null;
+  const mediaStatusCode = normalizeMediaStatusCode(rawMediaStatus);
+
+  let seasons = null;
+  let seasonCount = null;
+
+  if (mediaType === "tv") {
+    const statusBySeason = new Map();
+    const infoSeasons =
+      mediaInfo && typeof mediaInfo === "object" && Array.isArray(mediaInfo.seasons)
+        ? mediaInfo.seasons
+        : [];
+    for (const entry of infoSeasons) {
+      if (!entry || typeof entry !== "object") continue;
+      const num = parsePositiveInt(entry.seasonNumber ?? entry.season_number);
+      if (num === null) continue;
+      const code = normalizeMediaStatusCode(entry.status);
+      if (code) {
+        statusBySeason.set(num, code);
+      }
+    }
+
+    const rawSeasons = Array.isArray(data.seasons) ? data.seasons : [];
+    const seen = new Set();
+    const regularSeasons = [];
+    for (const s of rawSeasons) {
+      if (!s || typeof s !== "object") continue;
+      const num = parsePositiveInt(s.seasonNumber ?? s.season_number);
+      if (num === null || seen.has(num)) continue;
+      seen.add(num);
+      regularSeasons.push({
+        seasonNumber: num,
+        statusCode: statusBySeason.get(num) ?? null,
+      });
+    }
+
+    regularSeasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
+
+    if (regularSeasons.length > 0) {
+      seasons = regularSeasons;
+      seasonCount = regularSeasons.length;
+    } else {
+      seasonCount = parsePositiveInt(
+        data.numberOfSeasons ?? data.number_of_seasons
+      );
+    }
+  }
+
+  return {
+    title,
+    year,
+    posterUrl,
+    overview,
+    voteAverage,
+    runtime,
+    mediaStatusCode,
+    rawMediaStatus,
+    seasons,
+    seasonCount,
+  };
+}
+
+/**
+ * Normalize a single request entry from overseerr.get_requests.
+ * @param {Record<string, unknown>} raw
+ * @returns {object | null}
+ */
+export function normalizeRequestItem(raw) {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+
+  const media =
+    raw.media && typeof raw.media === "object" ? raw.media : {};
+
+  const rawType =
+    raw.type ??
+    raw.media_type ??
+    raw.mediaType ??
+    media.media_type ??
+    media.mediaType;
+  const mediaType =
+    typeof rawType === "string" ? rawType.trim().toLowerCase() : "";
+  if (mediaType !== "movie" && mediaType !== "tv") {
+    return null;
+  }
+
+  const mediaId = parsePositiveInt(
+    media.tmdb_id ??
+      media.tmdbId ??
+      raw.tmdb_id ??
+      raw.tmdbId ??
+      raw.media_id ??
+      raw.mediaId ??
+      media.id
+  );
+
+  const requestId =
+    parsePositiveInt(raw.id ?? raw.request_id ?? raw.requestId) ??
+    mediaId ??
+    0;
+
+  const primaryTitle =
+    mediaType === "movie"
+      ? raw.title ??
+        media.title ??
+        media.original_title ??
+        media.originalTitle ??
+        raw.name ??
+        media.name
+      : raw.name ??
+        media.name ??
+        media.original_name ??
+        media.originalName ??
+        raw.title ??
+        media.title;
+
+  const title =
+    typeof primaryTitle === "string" && primaryTitle.trim()
+      ? primaryTitle.trim()
+      : "";
+
+  const rawDate =
+    mediaType === "movie"
+      ? raw.release_date ??
+        raw.releaseDate ??
+        media.release_date ??
+        media.releaseDate
+      : raw.first_air_date ??
+        raw.firstAirDate ??
+        media.first_air_date ??
+        media.firstAirDate;
+
+  const year = extractYear(rawDate);
+  const posterUrl = buildPosterUrl(
+    raw.poster_path ?? raw.posterPath ?? media.poster_path ?? media.posterPath
+  );
+
+  const seasons = [];
+  if (mediaType === "tv" && Array.isArray(raw.seasons)) {
+    const seen = new Set();
+    for (const entry of raw.seasons) {
+      const num =
+        typeof entry === "object" && entry !== null
+          ? parsePositiveInt(entry.seasonNumber ?? entry.season_number)
+          : parsePositiveInt(entry);
+      if (num !== null && !seen.has(num)) {
+        seen.add(num);
+        seasons.push(num);
+      }
+    }
+    seasons.sort((a, b) => a - b);
+  }
+
+  const createdAtRaw =
+    raw.created_at ?? raw.createdAt ?? raw.updated_at ?? raw.updatedAt ?? "";
+  const createdAtLabel = formatDutchDate(createdAtRaw);
+
+  const statusInfo = mapRequestStatus(raw.status, media.status);
+
+  return {
+    key: `req:${requestId}:${mediaType}:${mediaId ?? "x"}`,
+    mediaKey: mediaId !== null ? `${mediaType}:${mediaId}` : "",
+    requestId,
+    mediaId,
+    mediaType,
+    title,
+    year,
+    posterUrl,
+    seasons,
+    createdAtLabel,
+    status: statusInfo,
+  };
+}
+
+/**
+ * Determine whether a search result is fully downloaded (used for subtle dimming).
+ * @param {object} item
+ * @returns {boolean}
+ */
+export function isItemFullyDownloaded(item) {
+  if (!item || typeof item !== "object") {
+    return false;
+  }
+  if (item.mediaType === "movie") {
+    return item.status?.code === "available";
+  }
+  if (item.mediaType === "tv") {
+    if (Array.isArray(item.seasons) && item.seasons.length > 0) {
+      return item.seasons.every((s) => s.statusCode === "available");
+    }
+    return item.status?.code === "available";
+  }
+  return false;
 }
 
 /**
@@ -244,6 +719,21 @@ export function formatSeasonsLabel(seasons) {
 }
 
 /**
+ * Format the action button label for chip-selected seasons ("Seizoen 2 aanvragen" or "S2, S3 aanvragen").
+ * @param {number[]} seasons
+ * @returns {string}
+ */
+export function formatSelectedSeasonsButtonLabel(seasons) {
+  if (!Array.isArray(seasons) || seasons.length === 0) {
+    return "";
+  }
+  if (seasons.length === 1) {
+    return `Seizoen ${seasons[0]} aanvragen`;
+  }
+  return `${seasons.map((n) => `S${n}`).join(", ")} aanvragen`;
+}
+
+/**
  * Build and validate the overseerr.request_media service payload.
  * Hard safety brake: TV requests MUST include a non-empty array of positive integers in seasons.
  * @param {{ configEntryId: string, mediaType: string, mediaId: number, seasons?: number[] }} params
@@ -291,6 +781,28 @@ export function buildRequestPayload({ configEntryId, mediaType, mediaId, seasons
   }
 
   return payload;
+}
+
+/**
+ * Execute an async worker over items with a strict concurrency limit.
+ * @template T
+ * @param {T[]} items
+ * @param {number} limit
+ * @param {(item: T) => Promise<void>} worker
+ */
+export async function runWithConcurrency(items, limit, worker) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return;
+  }
+  const maxWorkers = Math.max(1, Math.min(limit, items.length));
+  let index = 0;
+  const runners = Array.from({ length: maxWorkers }, async () => {
+    while (index < items.length) {
+      const current = items[index++];
+      await worker(current);
+    }
+  });
+  await Promise.all(runners);
 }
 
 /**
@@ -357,6 +869,7 @@ const CARD_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
   }
 
   .card-header {
@@ -374,10 +887,53 @@ const CARD_STYLES = `
     color: var(--primary-text-color);
   }
 
+  .tabs-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--divider-color);
+    background: color-mix(in srgb, var(--divider-color) 20%, transparent);
+  }
+
+  .tab-btn {
+    appearance: none;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 500;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--secondary-text-color);
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .tab-btn:hover {
+    color: var(--primary-text-color);
+  }
+
+  .tab-btn[aria-selected="true"] {
+    background: var(--card-background-color, var(--ha-card-background));
+    border-color: color-mix(in srgb, var(--primary-color) 45%, var(--divider-color));
+    color: var(--primary-text-color);
+    font-weight: 600;
+  }
+
+  .tab-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
   .search-form {
     display: flex;
     gap: 8px;
     align-items: center;
+    min-width: 0;
   }
 
   .search-input-wrap {
@@ -433,10 +989,6 @@ const CARD_STYLES = `
     background: color-mix(in srgb, var(--divider-color) 45%, transparent);
   }
 
-  .clear-btn[hidden] {
-    display: none;
-  }
-
   .btn {
     appearance: none;
     font: inherit;
@@ -454,6 +1006,8 @@ const CARD_STYLES = `
     justify-content: center;
     gap: 6px;
     white-space: nowrap;
+    max-width: 100%;
+    box-sizing: border-box;
     transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   }
 
@@ -480,6 +1034,8 @@ const CARD_STYLES = `
     font-size: 0.8125rem;
     padding: 7px 12px;
     border-radius: 8px;
+    white-space: normal;
+    text-align: center;
   }
 
   .btn-confirm {
@@ -490,6 +1046,14 @@ const CARD_STYLES = `
 
   .btn-confirm:hover:not(:disabled) {
     background: color-mix(in srgb, var(--primary-color) 32%, transparent);
+  }
+
+  .toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .filter-bar {
@@ -532,6 +1096,7 @@ const CARD_STYLES = `
     border: 1px solid var(--divider-color);
     color: var(--secondary-text-color);
     background: color-mix(in srgb, var(--divider-color) 18%, transparent);
+    overflow-wrap: anywhere;
   }
 
   .notice-warning {
@@ -576,6 +1141,7 @@ const CARD_STYLES = `
   .results-list {
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
 
   .result-row {
@@ -584,6 +1150,7 @@ const CARD_STYLES = `
     padding: 12px 0;
     border-top: 1px solid var(--divider-color);
     align-items: flex-start;
+    min-width: 0;
   }
 
   .result-row:first-child {
@@ -593,6 +1160,19 @@ const CARD_STYLES = `
 
   .result-row:last-child {
     padding-bottom: 2px;
+  }
+
+  .result-row.is-downloaded .poster-wrap {
+    opacity: 0.6;
+  }
+
+  .result-row.is-downloaded .result-title {
+    opacity: 0.78;
+  }
+
+  .result-row.is-downloaded .result-overview,
+  .result-row.is-downloaded .meta-details {
+    opacity: 0.68;
   }
 
   .poster-wrap {
@@ -606,6 +1186,7 @@ const CARD_STYLES = `
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: opacity 0.15s ease;
   }
 
   .poster-img {
@@ -658,7 +1239,7 @@ const CARD_STYLES = `
     font-weight: 600;
     line-height: 1.3;
     color: var(--primary-text-color);
-    word-break: break-word;
+    overflow-wrap: anywhere;
   }
 
   .result-year {
@@ -671,6 +1252,19 @@ const CARD_STYLES = `
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+
+  .meta-details {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--secondary-text-color);
+  }
+
+  .meta-dot {
+    opacity: 0.6;
   }
 
   .badge {
@@ -690,16 +1284,42 @@ const CARD_STYLES = `
     background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   }
 
-  .badge-status-info {
+  .badge-status-pending {
     color: var(--primary-color);
     border-color: color-mix(in srgb, var(--primary-color) 55%, transparent);
     background: color-mix(in srgb, var(--primary-color) 12%, transparent);
   }
 
+  .badge-status-partial {
+    color: var(--warning-color);
+    border-color: color-mix(in srgb, var(--success-color) 45%, var(--warning-color));
+    background: color-mix(in srgb, var(--warning-color) 12%, color-mix(in srgb, var(--success-color) 8%, transparent));
+  }
+
   .badge-status-success {
     color: var(--success-color);
     border-color: color-mix(in srgb, var(--success-color) 55%, transparent);
-    background: color-mix(in srgb, var(--success-color) 12%, transparent);
+    background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  }
+
+  .badge-status-neutral {
+    color: var(--secondary-text-color);
+    border-color: var(--divider-color);
+    background: transparent;
+  }
+
+  .badge-status-error {
+    color: var(--error-color);
+    border-color: color-mix(in srgb, var(--error-color) 55%, transparent);
+    background: color-mix(in srgb, var(--error-color) 12%, transparent);
+  }
+
+  .overview-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
   }
 
   .result-overview {
@@ -707,10 +1327,98 @@ const CARD_STYLES = `
     font-size: 0.8125rem;
     line-height: 1.4;
     color: var(--secondary-text-color);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .result-overview.clamped {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .overview-toggle {
+    appearance: none;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--primary-color);
+    font: inherit;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .overview-toggle:hover {
+    text-decoration: underline;
+  }
+
+  .seasons-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+  }
+
+  .season-chip {
+    appearance: none;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--divider-color);
+    background: transparent;
+    color: var(--primary-text-color);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .season-chip:hover:not(:disabled) {
+    border-color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  }
+
+  .season-chip:disabled {
+    cursor: default;
+  }
+
+  .season-chip.is-selected {
+    border-color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 20%, transparent);
+    color: var(--primary-text-color);
+  }
+
+  .season-chip.is-available {
+    color: var(--success-color);
+    border-color: color-mix(in srgb, var(--success-color) 50%, transparent);
+    background: color-mix(in srgb, var(--success-color) 12%, transparent);
+  }
+
+  .season-chip.is-partial {
+    color: var(--warning-color);
+    border-color: color-mix(in srgb, var(--success-color) 45%, var(--warning-color));
+    background: color-mix(in srgb, var(--warning-color) 12%, color-mix(in srgb, var(--success-color) 8%, transparent));
+  }
+
+  .season-chip.is-partial.is-selected {
+    border-color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 20%, transparent);
+    color: var(--primary-text-color);
+  }
+
+  .season-chip.is-pending {
+    color: var(--primary-color);
+    border-color: color-mix(in srgb, var(--primary-color) 45%, transparent);
+    background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  }
+
+  .season-chip.is-processing {
+    color: var(--warning-color);
+    border-color: color-mix(in srgb, var(--warning-color) 50%, transparent);
+    background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   }
 
   .actions-row {
@@ -729,16 +1437,18 @@ const CARD_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
   }
 
   .custom-season-form {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     align-items: center;
   }
 
   .season-input {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     box-sizing: border-box;
     padding: 7px 10px;
@@ -763,6 +1473,7 @@ const CARD_STYLES = `
     font-size: 0.78rem;
     line-height: 1.35;
     color: var(--error-color);
+    overflow-wrap: anywhere;
   }
 
   .inline-success {
@@ -785,12 +1496,14 @@ const CARD_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
   }
 
   .confirm-text {
     font-size: 0.825rem;
     line-height: 1.35;
     color: var(--primary-text-color);
+    overflow-wrap: anywhere;
   }
 
   .confirm-actions {
@@ -798,6 +1511,38 @@ const CARD_STYLES = `
     flex-wrap: wrap;
     gap: 6px;
     justify-content: flex-end;
+  }
+
+  .request-meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--secondary-text-color);
+  }
+
+  @media (max-width: 420px) {
+    .card-inner {
+      padding: 12px;
+    }
+
+    .result-row {
+      gap: 10px;
+    }
+
+    .poster-wrap {
+      width: 50px;
+      height: 75px;
+    }
+
+    .confirm-actions {
+      justify-content: stretch;
+    }
+
+    .confirm-actions .btn {
+      flex: 1 1 auto;
+    }
   }
 `;
 
@@ -808,6 +1553,7 @@ export class SpotterrCard extends BaseElement {
     return {
       title: DEFAULT_TITLE,
       max_results: DEFAULT_MAX_RESULTS,
+      details_rest_command: DEFAULT_DETAILS_REST_COMMAND,
     };
   }
 
@@ -840,12 +1586,20 @@ export class SpotterrCard extends BaseElement {
             },
           },
         },
+        {
+          name: "details_rest_command",
+          default: DEFAULT_DETAILS_REST_COMMAND,
+          selector: {
+            text: {},
+          },
+        },
       ],
       computeLabel: (schema) => {
         const labels = {
           title: "Titel",
           config_entry_id: "Seerr-instantie",
           max_results: "Maximaal aantal resultaten",
+          details_rest_command: "REST-commando voor details",
         };
         return labels[schema.name] ?? schema.name;
       },
@@ -855,6 +1609,8 @@ export class SpotterrCard extends BaseElement {
           config_entry_id:
             "Optioneel. Laat leeg om automatisch de eerste geladen Seerr-integratie te gebruiken.",
           max_results: "Maximaal aantal getoonde zoekresultaten (1 t/m 20, standaard 8).",
+          details_rest_command:
+            "Optioneel. Haalt via Home Assistant rest_command live downloadstatus, metadata en seizoenen op.",
         };
         return helpers[schema.name] ?? undefined;
       },
@@ -870,6 +1626,7 @@ export class SpotterrCard extends BaseElement {
       title: DEFAULT_TITLE,
       config_entry_id: "",
       max_results: DEFAULT_MAX_RESULTS,
+      details_rest_command: DEFAULT_DETAILS_REST_COMMAND,
     };
 
     this._autoEntryAttempted = false;
@@ -877,6 +1634,9 @@ export class SpotterrCard extends BaseElement {
     this._resolvedEntryId = "";
     this._entryError = "";
 
+    this._activeTab = "search";
+
+    // Search tab state
     this._query = "";
     this._lastSearchedQuery = "";
     this._activeFilter = "all";
@@ -886,8 +1646,25 @@ export class SpotterrCard extends BaseElement {
     this._results = [];
     this._searchRequestSeq = 0;
 
-    /** @type {Map<string, { customOpen: boolean, customDraft: string, customError: string, pendingConfirm: { seasons?: number[] } | null, submitting: boolean, successMessage: string, requestError: string, movieRequested: boolean }>} */
+    // Requests tab state
+    this._requestsLoaded = false;
+    this._requestsDirty = true;
+    this._requestsLoading = false;
+    this._requestsError = "";
+    this._requestsFilter = "all";
+    this._requests = [];
+    this._requestsSeq = 0;
+
+    // Session cache for optional rest_command details (`${mediaType}:${mediaId}`)
+    this._detailsCache = new Map();
+    this._detailsInFlight = new Map();
+
+    // Per search result UI state
     this._itemStates = new Map();
+
+    // Mounted DOM row refs for targeted in-place updates during detail enrichment
+    this._searchRowEls = new Map();
+    this._requestRowEls = new Map();
 
     this._shellBuilt = false;
     this._refs = {};
@@ -909,13 +1686,26 @@ export class SpotterrCard extends BaseElement {
         : "";
 
     const maxResults = normalizeMaxResults(config.max_results);
+
+    const detailsRestCommand =
+      config.details_rest_command === undefined || config.details_rest_command === null
+        ? DEFAULT_DETAILS_REST_COMMAND
+        : String(config.details_rest_command).trim();
+
     const prevConfiguredEntryId = this._config.config_entry_id;
+    const prevRestCommand = this._config.details_rest_command;
 
     this._config = {
       title,
       config_entry_id: configEntryId,
       max_results: maxResults,
+      details_rest_command: detailsRestCommand,
     };
+
+    if (prevRestCommand !== detailsRestCommand) {
+      this._detailsCache.clear();
+      this._detailsInFlight.clear();
+    }
 
     if (configEntryId) {
       this._entryError = "";
@@ -928,6 +1718,7 @@ export class SpotterrCard extends BaseElement {
     this._renderHeader();
     this._renderEntryBanner();
     this._renderResultsArea();
+    this._renderRequestsArea();
 
     if (!configEntryId && this._hass && !this._autoEntryAttempted) {
       this._resolveConfigEntryId();
@@ -951,11 +1742,15 @@ export class SpotterrCard extends BaseElement {
   }
 
   getCardSize() {
+    if (this._activeTab === "requests") {
+      const visibleRequests = this._getVisibleRequests().length;
+      return visibleRequests === 0 ? 4 : Math.min(20, 4 + visibleRequests * 2);
+    }
     const visibleCount = this._getVisibleResults().length;
     if (visibleCount === 0) {
       return 3;
     }
-    return Math.min(20, 3 + visibleCount * 2);
+    return Math.min(20, 4 + visibleCount * 2);
   }
 
   connectedCallback() {
@@ -965,6 +1760,14 @@ export class SpotterrCard extends BaseElement {
 
   _getActiveConfigEntryId() {
     return this._config.config_entry_id || this._resolvedEntryId || "";
+  }
+
+  _isDetailsRestCommandAvailable() {
+    const cmd = this._config.details_rest_command;
+    if (!cmd) {
+      return false;
+    }
+    return Boolean(this._hass?.services?.rest_command?.[cmd]);
   }
 
   async _resolveConfigEntryId() {
@@ -1032,15 +1835,27 @@ export class SpotterrCard extends BaseElement {
         customOpen: false,
         customDraft: "",
         customError: "",
+        selectedSeasons: new Set(),
+        overviewExpanded: false,
         pendingConfirm: null,
         submitting: false,
         successMessage: "",
         requestError: "",
         movieRequested: false,
+        localRequestedSeasons: new Set(),
       };
       this._itemStates.set(key, state);
     }
     return state;
+  }
+
+  _clearAllTransientErrors() {
+    this._searchError = "";
+    this._requestsError = "";
+    for (const state of this._itemStates.values()) {
+      state.requestError = "";
+      state.customError = "";
+    }
   }
 
   _getVisibleResults() {
@@ -1051,6 +1866,225 @@ export class SpotterrCard extends BaseElement {
       return item.mediaType === this._activeFilter;
     });
     return filtered.slice(0, this._config.max_results);
+  }
+
+  _getVisibleRequests() {
+    return this._requests.filter((req) => {
+      if (this._requestsFilter === "all") {
+        return true;
+      }
+      return req.status.filterBucket === this._requestsFilter;
+    });
+  }
+
+  _applyDetailsToSearchItem(item, details) {
+    if (!details) {
+      return item;
+    }
+
+    const state = this._getItemState(item.key);
+    item.detailLoaded = true;
+
+    if (details.voteAverage !== null) {
+      item.voteAverage = details.voteAverage;
+    }
+    if (details.overview && !item.overview) {
+      item.overview = details.overview;
+    }
+    if (details.posterUrl && !item.posterUrl) {
+      item.posterUrl = details.posterUrl;
+    }
+    if (details.year && !item.year) {
+      item.year = details.year;
+    }
+
+    if (item.mediaType === "movie") {
+      if (details.runtime !== null) {
+        item.runtime = details.runtime;
+      }
+      const effectiveRaw = state.movieRequested
+        ? "pending"
+        : details.rawMediaStatus ?? item.rawStatus;
+      item.status = mapMediaStatus(effectiveRaw, {
+        context: "search",
+        showNotDownloaded: true,
+      });
+    } else if (item.mediaType === "tv") {
+      if (details.seasonCount !== null) {
+        item.seasonCount = details.seasonCount;
+      }
+      if (Array.isArray(details.seasons) && details.seasons.length > 0) {
+        item.seasons = details.seasons.map((s) => {
+          const isLocallyRequested = state.localRequestedSeasons.has(s.seasonNumber);
+          const effectiveCode =
+            isLocallyRequested && (!s.statusCode || s.statusCode === "unknown" || s.statusCode === "partially_available")
+              ? "pending"
+              : s.statusCode;
+          return {
+            seasonNumber: s.seasonNumber,
+            statusCode: effectiveCode,
+          };
+        });
+
+        // Remove any chips that are no longer selectable
+        for (const selectedNum of Array.from(state.selectedSeasons)) {
+          const seasonEntry = item.seasons.find((s) => s.seasonNumber === selectedNum);
+          if (
+            !seasonEntry ||
+            seasonEntry.statusCode === "available" ||
+            seasonEntry.statusCode === "pending" ||
+            seasonEntry.statusCode === "processing"
+          ) {
+            state.selectedSeasons.delete(selectedNum);
+          }
+        }
+
+        if (item.seasons.every((s) => s.statusCode === "available")) {
+          item.status = mapMediaStatus(5, { context: "search" });
+        } else {
+          const effectiveRaw = details.rawMediaStatus ?? item.rawStatus;
+          item.status = mapMediaStatus(effectiveRaw, { context: "search" });
+        }
+      } else {
+        const effectiveRaw = details.rawMediaStatus ?? item.rawStatus;
+        item.status = mapMediaStatus(effectiveRaw, { context: "search" });
+      }
+    }
+
+    return item;
+  }
+
+  _applyDetailsToRequestItem(req, details) {
+    if (!details) {
+      return req;
+    }
+    if (!req.title && details.title) {
+      req.title = details.title;
+    }
+    if (!req.year && details.year) {
+      req.year = details.year;
+    }
+    if (!req.posterUrl && details.posterUrl) {
+      req.posterUrl = details.posterUrl;
+    }
+    return req;
+  }
+
+  async _fetchMediaDetails(mediaType, mediaId) {
+    if (!this._isDetailsRestCommandAvailable()) {
+      return null;
+    }
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      return null;
+    }
+    if ((mediaType !== "movie" && mediaType !== "tv") || !Number.isSafeInteger(mediaId) || mediaId < 1) {
+      return null;
+    }
+
+    const cacheKey = `${mediaType}:${mediaId}`;
+    if (this._detailsCache.has(cacheKey)) {
+      return this._detailsCache.get(cacheKey);
+    }
+
+    if (this._detailsInFlight.has(cacheKey)) {
+      return this._detailsInFlight.get(cacheKey);
+    }
+
+    const commandName = this._config.details_rest_command;
+    const promise = (async () => {
+      try {
+        const res = await this._hass.callWS({
+          type: "call_service",
+          domain: "rest_command",
+          service: commandName,
+          service_data: {
+            media_type: mediaType,
+            media_id: mediaId,
+          },
+          return_response: true,
+        });
+        const parsed = parseDetailsResponse(res, mediaType);
+        if (parsed) {
+          this._detailsCache.set(cacheKey, parsed);
+        }
+        return parsed;
+      } catch (_err) {
+        return null;
+      } finally {
+        this._detailsInFlight.delete(cacheKey);
+      }
+    })();
+
+    this._detailsInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  async _enrichSearchResults(items, searchSeq) {
+    if (!this._isDetailsRestCommandAvailable() || !Array.isArray(items) || items.length === 0) {
+      return;
+    }
+
+    const toFetch = items.filter((item) => !item.detailLoaded);
+    if (toFetch.length === 0) {
+      return;
+    }
+
+    await runWithConcurrency(toFetch, MAX_DETAIL_CONCURRENCY, async (item) => {
+      if (searchSeq !== this._searchRequestSeq) {
+        return;
+      }
+      const details = await this._fetchMediaDetails(item.mediaType, item.mediaId);
+      if (searchSeq !== this._searchRequestSeq || !details) {
+        return;
+      }
+      this._applyDetailsToSearchItem(item, details);
+      this._refreshSingleSearchRow(item);
+    });
+  }
+
+  async _enrichRequestItems(requests, requestsSeq) {
+    if (!this._isDetailsRestCommandAvailable() || !Array.isArray(requests) || requests.length === 0) {
+      return;
+    }
+
+    const needsEnrichment = requests.filter(
+      (req) => req.mediaId !== null && (!req.title || !req.posterUrl || !req.year)
+    );
+    if (needsEnrichment.length === 0) {
+      return;
+    }
+
+    await runWithConcurrency(needsEnrichment, MAX_DETAIL_CONCURRENCY, async (req) => {
+      if (requestsSeq !== this._requestsSeq) {
+        return;
+      }
+      const details = await this._fetchMediaDetails(req.mediaType, req.mediaId);
+      if (requestsSeq !== this._requestsSeq || !details) {
+        return;
+      }
+      this._applyDetailsToRequestItem(req, details);
+      this._refreshSingleRequestRow(req);
+    });
+  }
+
+  _refreshSingleSearchRow(item) {
+    const existingRow = this._searchRowEls.get(item.key);
+    if (!existingRow || !existingRow.parentNode) {
+      return;
+    }
+    const replacement = this._createResultRow(item);
+    existingRow.replaceWith(replacement);
+    this._searchRowEls.set(item.key, replacement);
+  }
+
+  _refreshSingleRequestRow(req) {
+    const existingRow = this._requestRowEls.get(req.key);
+    if (!existingRow || !existingRow.parentNode) {
+      return;
+    }
+    const replacement = this._createRequestRow(req);
+    existingRow.replaceWith(replacement);
+    this._requestRowEls.set(req.key, replacement);
   }
 
   _ensureShell() {
@@ -1076,7 +2110,37 @@ export class SpotterrCard extends BaseElement {
     const entryBanner = document.createElement("div");
     entryBanner.hidden = true;
 
-    // Search form
+    // Top tab bar ("Zoeken" / "Aanvragen")
+    const tabsBar = document.createElement("div");
+    tabsBar.className = "tabs-bar";
+    tabsBar.setAttribute("role", "tablist");
+    tabsBar.setAttribute("aria-label", "Spotterr weergave");
+
+    const tabButtons = new Map();
+    const tabDefs = [
+      { id: "search", label: "Zoeken" },
+      { id: "requests", label: "Aanvragen" },
+    ];
+
+    for (const def of tabDefs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tab-btn";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", def.id === this._activeTab ? "true" : "false");
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => {
+        this._switchTab(def.id);
+      });
+      tabsBar.appendChild(btn);
+      tabButtons.set(def.id, btn);
+    }
+
+    // Search panel
+    const searchPanel = document.createElement("div");
+    searchPanel.className = "tab-panel";
+    searchPanel.setAttribute("role", "tabpanel");
+
     const searchForm = document.createElement("form");
     searchForm.className = "search-form";
     searchForm.addEventListener("submit", (event) => {
@@ -1113,6 +2177,7 @@ export class SpotterrCard extends BaseElement {
       this._lastSearchedQuery = "";
       this._results = [];
       this._itemStates.clear();
+      this._searchRequestSeq++;
       this._updateSearchControls();
       this._renderResultsArea();
       searchInput.focus();
@@ -1129,7 +2194,7 @@ export class SpotterrCard extends BaseElement {
     searchForm.appendChild(inputWrap);
     searchForm.appendChild(searchBtn);
 
-    // Filter chips
+    // Search filter chips
     const filterBar = document.createElement("div");
     filterBar.className = "filter-bar";
     filterBar.setAttribute("role", "group");
@@ -1155,19 +2220,80 @@ export class SpotterrCard extends BaseElement {
         this._activeFilter = def.id;
         this._renderFilterChips();
         this._renderResultsArea();
+        this._enrichSearchResults(this._getVisibleResults(), this._searchRequestSeq);
       });
       filterBar.appendChild(chip);
       filterButtons.set(def.id, chip);
     }
 
-    // Dynamic results & state area
     const resultsArea = document.createElement("div");
+
+    searchPanel.appendChild(searchForm);
+    searchPanel.appendChild(filterBar);
+    searchPanel.appendChild(resultsArea);
+
+    // Requests panel ("Aanvragen")
+    const requestsPanel = document.createElement("div");
+    requestsPanel.className = "tab-panel";
+    requestsPanel.setAttribute("role", "tabpanel");
+    requestsPanel.hidden = true;
+
+    const requestsToolbar = document.createElement("div");
+    requestsToolbar.className = "toolbar-row";
+
+    const requestsFilterBar = document.createElement("div");
+    requestsFilterBar.className = "filter-bar";
+    requestsFilterBar.setAttribute("role", "group");
+    requestsFilterBar.setAttribute("aria-label", "Filter aanvragen");
+
+    const requestsFilterButtons = new Map();
+    const requestFilterDefs = [
+      { id: "all", label: "Alles" },
+      { id: "processing", label: "In behandeling" },
+      { id: "pending", label: "In afwachting" },
+      { id: "available", label: "Beschikbaar" },
+    ];
+
+    for (const def of requestFilterDefs) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = def.label;
+      chip.setAttribute("aria-pressed", def.id === this._requestsFilter ? "true" : "false");
+      chip.addEventListener("click", () => {
+        if (this._requestsFilter === def.id) {
+          return;
+        }
+        this._requestsFilter = def.id;
+        this._renderRequestsFilterChips();
+        this._renderRequestsArea();
+      });
+      requestsFilterBar.appendChild(chip);
+      requestsFilterButtons.set(def.id, chip);
+    }
+
+    const refreshRequestsBtn = document.createElement("button");
+    refreshRequestsBtn.type = "button";
+    refreshRequestsBtn.className = "btn btn-compact";
+    refreshRequestsBtn.textContent = "Verversen";
+    refreshRequestsBtn.setAttribute("aria-label", "Aanvragen verversen");
+    refreshRequestsBtn.addEventListener("click", () => {
+      this._loadRequests(true);
+    });
+
+    requestsToolbar.appendChild(requestsFilterBar);
+    requestsToolbar.appendChild(refreshRequestsBtn);
+
+    const requestsArea = document.createElement("div");
+
+    requestsPanel.appendChild(requestsToolbar);
+    requestsPanel.appendChild(requestsArea);
 
     inner.appendChild(header);
     inner.appendChild(entryBanner);
-    inner.appendChild(searchForm);
-    inner.appendChild(filterBar);
-    inner.appendChild(resultsArea);
+    inner.appendChild(tabsBar);
+    inner.appendChild(searchPanel);
+    inner.appendChild(requestsPanel);
 
     card.appendChild(inner);
     this.shadowRoot.replaceChildren(styleEl, card);
@@ -1176,21 +2302,45 @@ export class SpotterrCard extends BaseElement {
       header,
       titleEl,
       entryBanner,
+      tabButtons,
+      searchPanel,
       searchInput,
       clearBtn,
       searchBtn,
       filterButtons,
       resultsArea,
+      requestsPanel,
+      requestsFilterButtons,
+      refreshRequestsBtn,
+      requestsArea,
     };
     this._shellBuilt = true;
+  }
+
+  _switchTab(tabId) {
+    if (this._activeTab === tabId) {
+      return;
+    }
+    this._activeTab = tabId;
+    this._clearAllTransientErrors();
+    this._renderTabs();
+    this._renderResultsArea();
+    this._renderRequestsArea();
+
+    if (tabId === "requests" && (!this._requestsLoaded || this._requestsDirty)) {
+      this._loadRequests(false);
+    }
   }
 
   _renderAll() {
     this._renderHeader();
     this._renderEntryBanner();
+    this._renderTabs();
     this._updateSearchControls();
     this._renderFilterChips();
+    this._renderRequestsFilterChips();
     this._renderResultsArea();
+    this._renderRequestsArea();
   }
 
   _renderHeader() {
@@ -1217,6 +2367,17 @@ export class SpotterrCard extends BaseElement {
     }
   }
 
+  _renderTabs() {
+    if (!this._shellBuilt) {
+      return;
+    }
+    for (const [id, btn] of this._refs.tabButtons.entries()) {
+      btn.setAttribute("aria-selected", id === this._activeTab ? "true" : "false");
+    }
+    this._refs.searchPanel.hidden = this._activeTab !== "search";
+    this._refs.requestsPanel.hidden = this._activeTab !== "requests";
+  }
+
   _updateSearchControls() {
     if (!this._shellBuilt) {
       return;
@@ -1236,6 +2397,35 @@ export class SpotterrCard extends BaseElement {
     }
   }
 
+  _renderRequestsFilterChips() {
+    if (!this._shellBuilt) {
+      return;
+    }
+    for (const [id, chip] of this._refs.requestsFilterButtons.entries()) {
+      chip.setAttribute("aria-pressed", id === this._requestsFilter ? "true" : "false");
+    }
+  }
+
+  _updateRequestsControls() {
+    if (!this._shellBuilt) {
+      return;
+    }
+    this._refs.refreshRequestsBtn.disabled = this._requestsLoading;
+    this._refs.refreshRequestsBtn.textContent = this._requestsLoading
+      ? "Laden..."
+      : "Verversen";
+  }
+
+  async _ensureEntryIdForAction() {
+    let entryId = this._getActiveConfigEntryId();
+    if (!entryId && this._autoEntryPromise) {
+      entryId = await this._autoEntryPromise;
+    } else if (!entryId && !this._autoEntryAttempted) {
+      entryId = await this._resolveConfigEntryId();
+    }
+    return entryId;
+  }
+
   async _performSearch() {
     const trimmedQuery = this._query.trim();
     if (!trimmedQuery) {
@@ -1248,13 +2438,7 @@ export class SpotterrCard extends BaseElement {
       return;
     }
 
-    let entryId = this._getActiveConfigEntryId();
-    if (!entryId && this._autoEntryPromise) {
-      entryId = await this._autoEntryPromise;
-    } else if (!entryId && !this._autoEntryAttempted) {
-      entryId = await this._resolveConfigEntryId();
-    }
-
+    const entryId = await this._ensureEntryIdForAction();
     if (!entryId) {
       this._searchError =
         this._entryError ||
@@ -1293,6 +2477,14 @@ export class SpotterrCard extends BaseElement {
         ? rawList.map((raw) => normalizeMediaItem(raw)).filter(Boolean)
         : [];
 
+      // Immediately apply any already-cached session details
+      for (const item of items) {
+        const cached = this._detailsCache.get(item.key);
+        if (cached) {
+          this._applyDetailsToSearchItem(item, cached);
+        }
+      }
+
       this._results = items;
       this._searchError = "";
     } catch (err) {
@@ -1309,6 +2501,87 @@ export class SpotterrCard extends BaseElement {
         this._isSearching = false;
         this._updateSearchControls();
         this._renderResultsArea();
+        if (!this._searchError && this._results.length > 0) {
+          this._enrichSearchResults(this._getVisibleResults(), requestSeq);
+        }
+      }
+    }
+  }
+
+  async _loadRequests(forceRefresh) {
+    if (!forceRefresh && this._requestsLoading) {
+      return;
+    }
+
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._requestsError = "Geen actieve verbinding met Home Assistant.";
+      this._renderRequestsArea();
+      return;
+    }
+
+    const entryId = await this._ensureEntryIdForAction();
+    if (!entryId) {
+      this._requestsError =
+        this._entryError ||
+        "Selecteer eerst een Seerr-instantie in de kaartinstellingen.";
+      this._renderRequestsArea();
+      return;
+    }
+
+    const reqSeq = ++this._requestsSeq;
+    this._requestsLoading = true;
+    this._requestsError = "";
+    this._updateRequestsControls();
+    this._renderRequestsArea();
+
+    try {
+      const res = await this._hass.callWS({
+        type: "call_service",
+        domain: "overseerr",
+        service: "get_requests",
+        service_data: {
+          config_entry_id: entryId,
+          sort_order: "added",
+        },
+        return_response: true,
+      });
+
+      if (reqSeq !== this._requestsSeq) {
+        return;
+      }
+
+      const rawList = res?.response?.requests ?? res?.requests ?? [];
+      const parsed = Array.isArray(rawList)
+        ? rawList.map((raw) => normalizeRequestItem(raw)).filter(Boolean)
+        : [];
+
+      // Apply already-cached details immediately
+      for (const req of parsed) {
+        if (req.mediaKey && this._detailsCache.has(req.mediaKey)) {
+          this._applyDetailsToRequestItem(req, this._detailsCache.get(req.mediaKey));
+        }
+      }
+
+      this._requests = parsed;
+      this._requestsLoaded = true;
+      this._requestsDirty = false;
+      this._requestsError = "";
+    } catch (err) {
+      if (reqSeq !== this._requestsSeq) {
+        return;
+      }
+      this._requestsError = extractErrorMessage(
+        err,
+        "Kon aanvragen niet ophalen uit Seerr."
+      );
+    } finally {
+      if (reqSeq === this._requestsSeq) {
+        this._requestsLoading = false;
+        this._updateRequestsControls();
+        this._renderRequestsArea();
+        if (!this._requestsError && this._requests.length > 0) {
+          this._enrichRequestItems(this._requests, reqSeq);
+        }
       }
     }
   }
@@ -1318,6 +2591,7 @@ export class SpotterrCard extends BaseElement {
       return;
     }
     const container = this._refs.resultsArea;
+    this._searchRowEls.clear();
 
     if (this._isSearching) {
       const box = document.createElement("div");
@@ -1368,13 +2642,76 @@ export class SpotterrCard extends BaseElement {
     list.className = "results-list";
 
     for (const item of visible) {
-      list.appendChild(this._createResultRow(item));
+      const row = this._createResultRow(item);
+      this._searchRowEls.set(item.key, row);
+      list.appendChild(row);
     }
 
     container.replaceChildren(list);
   }
 
-  _createPosterElement(item) {
+  _renderRequestsArea() {
+    if (!this._shellBuilt) {
+      return;
+    }
+    const container = this._refs.requestsArea;
+    this._requestRowEls.clear();
+
+    if (this._requestsLoading) {
+      const box = document.createElement("div");
+      box.className = "state-box";
+      const spinner = document.createElement("span");
+      spinner.className = "spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.textContent = "Aanvragen ophalen...";
+      box.appendChild(spinner);
+      box.appendChild(label);
+      container.replaceChildren(box);
+      return;
+    }
+
+    if (this._requestsError) {
+      const errBox = document.createElement("div");
+      errBox.className = "notice notice-error";
+      errBox.textContent = this._requestsError;
+      container.replaceChildren(errBox);
+      return;
+    }
+
+    if (!this._requestsLoaded) {
+      const box = document.createElement("div");
+      box.className = "state-box";
+      box.textContent = "Open dit tabblad of klik op Verversen om aanvragen te laden.";
+      container.replaceChildren(box);
+      return;
+    }
+
+    const visible = this._getVisibleRequests();
+    if (visible.length === 0) {
+      const box = document.createElement("div");
+      box.className = "state-box";
+      box.textContent =
+        this._requests.length === 0
+          ? "Er zijn nog geen aanvragen gevonden in Seerr."
+          : "Geen aanvragen met deze status.";
+      container.replaceChildren(box);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "results-list";
+
+    for (const req of visible) {
+      const row = this._createRequestRow(req);
+      this._requestRowEls.set(req.key, row);
+      list.appendChild(row);
+    }
+
+    container.replaceChildren(list);
+  }
+
+  _createPosterElement(posterUrl, mediaType, altText) {
     const wrap = document.createElement("div");
     wrap.className = "poster-wrap";
 
@@ -1388,7 +2725,7 @@ export class SpotterrCard extends BaseElement {
       const path = document.createElementNS(svgNS, "path");
       path.setAttribute(
         "d",
-        item.mediaType === "tv"
+        mediaType === "tv"
           ? "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"
           : "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"
       );
@@ -1400,11 +2737,11 @@ export class SpotterrCard extends BaseElement {
       return placeholder;
     };
 
-    if (item.posterUrl) {
+    if (posterUrl) {
       const img = document.createElement("img");
       img.className = "poster-img";
-      img.src = item.posterUrl;
-      img.alt = item.title;
+      img.src = posterUrl;
+      img.alt = altText;
       img.loading = "lazy";
       img.referrerPolicy = "no-referrer";
       img.addEventListener("error", () => {
@@ -1420,10 +2757,12 @@ export class SpotterrCard extends BaseElement {
 
   _createResultRow(item) {
     const state = this._getItemState(item.key);
-    const row = document.createElement("div");
-    row.className = "result-row";
+    const fullyDownloaded = isItemFullyDownloaded(item);
 
-    row.appendChild(this._createPosterElement(item));
+    const row = document.createElement("div");
+    row.className = fullyDownloaded ? "result-row is-downloaded" : "result-row";
+
+    row.appendChild(this._createPosterElement(item.posterUrl, item.mediaType, item.title));
 
     const body = document.createElement("div");
     body.className = "result-body";
@@ -1444,7 +2783,7 @@ export class SpotterrCard extends BaseElement {
     }
     body.appendChild(heading);
 
-    // Metadata badges: Serie/Film + optional status badge
+    // Metadata badges: Serie/Film + status badge + compact metadata (score, runtime/seasons)
     const badges = document.createElement("div");
     badges.className = "meta-badges";
 
@@ -1459,14 +2798,136 @@ export class SpotterrCard extends BaseElement {
       statusBadge.textContent = item.status.label;
       badges.appendChild(statusBadge);
     }
+
+    const metaParts = [];
+    const scoreText = formatVoteAverage(item.voteAverage);
+    if (scoreText) {
+      metaParts.push(scoreText);
+    }
+    if (item.mediaType === "movie") {
+      const runtimeText = formatRuntime(item.runtime);
+      if (runtimeText) {
+        metaParts.push(runtimeText);
+      }
+    } else if (item.mediaType === "tv") {
+      const countText = formatSeasonCount(item.seasonCount);
+      if (countText) {
+        metaParts.push(countText);
+      }
+    }
+
+    if (metaParts.length > 0) {
+      const metaDetails = document.createElement("span");
+      metaDetails.className = "meta-details";
+      metaParts.forEach((part, idx) => {
+        if (idx > 0) {
+          const dot = document.createElement("span");
+          dot.className = "meta-dot";
+          dot.textContent = "•";
+          metaDetails.appendChild(dot);
+        }
+        const span = document.createElement("span");
+        span.textContent = part;
+        metaDetails.appendChild(span);
+      });
+      badges.appendChild(metaDetails);
+    }
+
     body.appendChild(badges);
 
-    // Overview (max 2 lines)
+    // Expandable overview (default 2 lines with "Meer" / "Minder")
     if (item.overview) {
+      const overviewWrap = document.createElement("div");
+      overviewWrap.className = "overview-wrap";
+
       const overviewEl = document.createElement("p");
-      overviewEl.className = "result-overview";
+      overviewEl.className = state.overviewExpanded
+        ? "result-overview"
+        : "result-overview clamped";
       overviewEl.textContent = item.overview;
-      body.appendChild(overviewEl);
+
+      const toggleOverview = () => {
+        state.overviewExpanded = !state.overviewExpanded;
+        this._refreshSingleSearchRow(item);
+      };
+
+      overviewEl.addEventListener("click", toggleOverview);
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "overview-toggle";
+      toggleBtn.textContent = state.overviewExpanded ? "Minder" : "Meer";
+      toggleBtn.setAttribute("aria-expanded", state.overviewExpanded ? "true" : "false");
+      toggleBtn.addEventListener("click", toggleOverview);
+
+      overviewWrap.appendChild(overviewEl);
+      overviewWrap.appendChild(toggleBtn);
+      body.appendChild(overviewWrap);
+    }
+
+    // Series clickable season chips when detail seasons are available
+    const hasSeasonChips =
+      item.mediaType === "tv" &&
+      Array.isArray(item.seasons) &&
+      item.seasons.length > 0;
+
+    if (hasSeasonChips) {
+      const chipsRow = document.createElement("div");
+      chipsRow.className = "seasons-chips";
+      chipsRow.setAttribute("role", "group");
+      chipsRow.setAttribute("aria-label", `Seizoenen voor ${item.title}`);
+
+      for (const season of item.seasons) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        const sNum = season.seasonNumber;
+        const sCode = season.statusCode;
+
+        if (sCode === "available") {
+          chip.className = "season-chip is-available";
+          chip.textContent = `S${sNum} ✓`;
+          chip.disabled = true;
+          chip.setAttribute("aria-label", `Seizoen ${sNum} gedownload`);
+        } else if (sCode === "pending") {
+          chip.className = "season-chip is-pending";
+          chip.textContent = `S${sNum} ⏳`;
+          chip.disabled = true;
+          chip.setAttribute("aria-label", `Seizoen ${sNum} in afwachting`);
+        } else if (sCode === "processing") {
+          chip.className = "season-chip is-processing";
+          chip.textContent = `S${sNum} ⏳`;
+          chip.disabled = true;
+          chip.setAttribute("aria-label", `Seizoen ${sNum} in behandeling`);
+        } else {
+          const isSelected = state.selectedSeasons.has(sNum);
+          const isPartial = sCode === "partially_available";
+          chip.className = isPartial
+            ? isSelected
+              ? "season-chip is-partial is-selected"
+              : "season-chip is-partial"
+            : isSelected
+              ? "season-chip is-selected"
+              : "season-chip";
+          chip.textContent = isPartial ? `S${sNum} ~` : `S${sNum}`;
+          chip.disabled = state.submitting;
+          chip.setAttribute("aria-pressed", isSelected ? "true" : "false");
+          chip.addEventListener("click", () => {
+            if (state.selectedSeasons.has(sNum)) {
+              state.selectedSeasons.delete(sNum);
+            } else {
+              state.selectedSeasons.add(sNum);
+            }
+            state.pendingConfirm = null;
+            state.requestError = "";
+            state.successMessage = "";
+            this._refreshSingleSearchRow(item);
+          });
+        }
+
+        chipsRow.appendChild(chip);
+      }
+
+      body.appendChild(chipsRow);
     }
 
     // Action buttons
@@ -1479,7 +2940,10 @@ export class SpotterrCard extends BaseElement {
       requestBtn.className = "btn btn-primary btn-compact";
 
       const blockedByStatus = isMovieRequestBlocked(item.status);
-      if (state.movieRequested) {
+      if (item.status?.code === "available") {
+        requestBtn.textContent = "Al gedownload";
+        requestBtn.disabled = true;
+      } else if (state.movieRequested) {
         requestBtn.textContent = "Aangevraagd";
         requestBtn.disabled = true;
       } else if (blockedByStatus) {
@@ -1492,50 +2956,84 @@ export class SpotterrCard extends BaseElement {
           state.requestError = "";
           state.successMessage = "";
           state.pendingConfirm = {};
-          this._renderResultsArea();
+          this._refreshSingleSearchRow(item);
         });
       }
       actionsRow.appendChild(requestBtn);
     } else {
-      // TV series: Season 1 primary + Other season secondary (NEVER an "All seasons" button)
+      // TV series: Season 1 primary + either selected chips button OR manual fallback (no bulk all-seasons option)
+      const season1Entry = hasSeasonChips
+        ? item.seasons.find((s) => s.seasonNumber === 1)
+        : null;
+      const season1Status =
+        season1Entry?.statusCode ??
+        (state.localRequestedSeasons.has(1) ? "pending" : null);
+
       const season1Btn = document.createElement("button");
       season1Btn.type = "button";
       season1Btn.className = "btn btn-primary btn-compact";
-      season1Btn.textContent = "Seizoen 1";
-      season1Btn.disabled = state.submitting;
-      season1Btn.addEventListener("click", () => {
-        state.customOpen = false;
-        state.customError = "";
-        state.requestError = "";
-        state.successMessage = "";
-        state.pendingConfirm = { seasons: [1] };
-        this._renderResultsArea();
-      });
 
-      const otherSeasonBtn = document.createElement("button");
-      otherSeasonBtn.type = "button";
-      otherSeasonBtn.className = "btn btn-compact";
-      otherSeasonBtn.textContent = "Ander seizoen";
-      otherSeasonBtn.disabled = state.submitting;
-      otherSeasonBtn.setAttribute("aria-expanded", state.customOpen ? "true" : "false");
-      otherSeasonBtn.addEventListener("click", () => {
-        state.customOpen = !state.customOpen;
-        state.customError = "";
-        state.requestError = "";
-        if (state.customOpen) {
-          state.pendingConfirm = null;
-        }
-        this._renderResultsArea();
-      });
-
+      if (season1Status === "available") {
+        season1Btn.textContent = "S1 gedownload";
+        season1Btn.disabled = true;
+      } else if (season1Status === "pending" || season1Status === "processing") {
+        season1Btn.textContent = "S1 aangevraagd";
+        season1Btn.disabled = true;
+      } else {
+        season1Btn.textContent = "Seizoen 1";
+        season1Btn.disabled = state.submitting;
+        season1Btn.addEventListener("click", () => {
+          state.customOpen = false;
+          state.customError = "";
+          state.requestError = "";
+          state.successMessage = "";
+          state.pendingConfirm = { seasons: [1] };
+          this._refreshSingleSearchRow(item);
+        });
+      }
       actionsRow.appendChild(season1Btn);
-      actionsRow.appendChild(otherSeasonBtn);
+
+      if (hasSeasonChips) {
+        const selectedSorted = Array.from(state.selectedSeasons).sort((a, b) => a - b);
+        if (selectedSorted.length > 0) {
+          const requestSelectedBtn = document.createElement("button");
+          requestSelectedBtn.type = "button";
+          requestSelectedBtn.className = "btn btn-primary btn-compact";
+          requestSelectedBtn.textContent = formatSelectedSeasonsButtonLabel(selectedSorted);
+          requestSelectedBtn.disabled = state.submitting;
+          requestSelectedBtn.addEventListener("click", () => {
+            state.requestError = "";
+            state.successMessage = "";
+            state.pendingConfirm = { seasons: selectedSorted };
+            this._refreshSingleSearchRow(item);
+          });
+          actionsRow.appendChild(requestSelectedBtn);
+        }
+      } else {
+        // Fallback manual input button when rest_command is unavailable or returns no seasons
+        const otherSeasonBtn = document.createElement("button");
+        otherSeasonBtn.type = "button";
+        otherSeasonBtn.className = "btn btn-compact";
+        otherSeasonBtn.textContent = "Ander seizoen";
+        otherSeasonBtn.disabled = state.submitting;
+        otherSeasonBtn.setAttribute("aria-expanded", state.customOpen ? "true" : "false");
+        otherSeasonBtn.addEventListener("click", () => {
+          state.customOpen = !state.customOpen;
+          state.customError = "";
+          state.requestError = "";
+          if (state.customOpen) {
+            state.pendingConfirm = null;
+          }
+          this._refreshSingleSearchRow(item);
+        });
+        actionsRow.appendChild(otherSeasonBtn);
+      }
     }
 
     body.appendChild(actionsRow);
 
-    // Custom season selector for TV series
-    if (item.mediaType === "tv" && state.customOpen) {
+    // Fallback manual custom season input for TV series
+    if (item.mediaType === "tv" && !hasSeasonChips && state.customOpen) {
       const customBox = document.createElement("div");
       customBox.className = "custom-season-box";
 
@@ -1585,7 +3083,7 @@ export class SpotterrCard extends BaseElement {
         state.requestError = "";
         state.successMessage = "";
         state.pendingConfirm = { seasons: parsed.seasons };
-        this._renderResultsArea();
+        this._refreshSingleSearchRow(item);
       });
 
       customForm.appendChild(seasonInput);
@@ -1624,7 +3122,8 @@ export class SpotterrCard extends BaseElement {
         }
         state.pendingConfirm = null;
         state.requestError = "";
-        this._renderResultsArea();
+        state.customError = "";
+        this._refreshSingleSearchRow(item);
       });
 
       const confirmBtn = document.createElement("button");
@@ -1674,6 +3173,131 @@ export class SpotterrCard extends BaseElement {
     return row;
   }
 
+  _createRequestRow(req) {
+    const row = document.createElement("div");
+    row.className = "result-row";
+
+    const fallbackTitle =
+      req.mediaId !== null
+        ? `${req.mediaType === "tv" ? "Serie" : "Film"} #${req.mediaId}`
+        : "Onbekende titel";
+    const displayTitle = req.title || fallbackTitle;
+
+    row.appendChild(this._createPosterElement(req.posterUrl, req.mediaType, displayTitle));
+
+    const body = document.createElement("div");
+    body.className = "result-body";
+
+    const heading = document.createElement("div");
+    heading.className = "result-heading";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "result-title";
+    titleSpan.textContent = displayTitle;
+    heading.appendChild(titleSpan);
+
+    if (req.year) {
+      const yearSpan = document.createElement("span");
+      yearSpan.className = "result-year";
+      yearSpan.textContent = req.year;
+      heading.appendChild(yearSpan);
+    }
+    body.appendChild(heading);
+
+    const badges = document.createElement("div");
+    badges.className = "meta-badges";
+
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "badge";
+    typeBadge.textContent = req.mediaType === "tv" ? "Serie" : "Film";
+    badges.appendChild(typeBadge);
+
+    const statusBadge = document.createElement("span");
+    statusBadge.className = `badge badge-status-${req.status.tone}`;
+    statusBadge.textContent = req.status.label;
+    badges.appendChild(statusBadge);
+
+    body.appendChild(badges);
+
+    const infoParts = [];
+    if (req.mediaType === "tv" && req.seasons.length > 0) {
+      infoParts.push(formatSeasonsLabel(req.seasons));
+    }
+    if (req.createdAtLabel) {
+      infoParts.push(`Aangevraagd op ${req.createdAtLabel}`);
+    }
+
+    if (infoParts.length > 0) {
+      const metaLine = document.createElement("div");
+      metaLine.className = "request-meta-line";
+      infoParts.forEach((part, idx) => {
+        if (idx > 0) {
+          const dot = document.createElement("span");
+          dot.className = "meta-dot";
+          dot.textContent = "•";
+          metaLine.appendChild(dot);
+        }
+        const span = document.createElement("span");
+        span.textContent = part;
+        metaLine.appendChild(span);
+      });
+      body.appendChild(metaLine);
+    }
+
+    row.appendChild(body);
+    return row;
+  }
+
+  _updateLocalStatusAfterRequest(item, payload) {
+    const state = this._getItemState(item.key);
+    const cached = this._detailsCache.get(item.key);
+
+    if (item.mediaType === "movie") {
+      state.movieRequested = true;
+      item.rawStatus = "pending";
+      item.status = mapMediaStatus("pending", {
+        context: "search",
+        showNotDownloaded: item.detailLoaded,
+      });
+      if (cached) {
+        cached.rawMediaStatus = "pending";
+        cached.mediaStatusCode = "pending";
+      }
+      return;
+    }
+
+    if (item.mediaType === "tv" && Array.isArray(payload.seasons)) {
+      for (const sNum of payload.seasons) {
+        state.localRequestedSeasons.add(sNum);
+        state.selectedSeasons.delete(sNum);
+      }
+
+      if (Array.isArray(item.seasons)) {
+        item.seasons = item.seasons.map((s) =>
+          payload.seasons.includes(s.seasonNumber) &&
+          s.statusCode !== "available" &&
+          s.statusCode !== "processing"
+            ? { ...s, statusCode: "pending" }
+            : s
+        );
+      }
+
+      if (!item.status || item.status.code === "not_downloaded") {
+        item.rawStatus = "pending";
+        item.status = mapMediaStatus("pending", { context: "search" });
+      }
+
+      if (cached && Array.isArray(cached.seasons)) {
+        cached.seasons = cached.seasons.map((s) =>
+          payload.seasons.includes(s.seasonNumber) &&
+          s.statusCode !== "available" &&
+          s.statusCode !== "processing"
+            ? { ...s, statusCode: "pending" }
+            : s
+        );
+      }
+    }
+  }
+
   async _submitRequest(item, seasons) {
     const state = this._getItemState(item.key);
     if (state.submitting) {
@@ -1682,14 +3306,11 @@ export class SpotterrCard extends BaseElement {
 
     if (!this._hass || typeof this._hass.callWS !== "function") {
       state.requestError = "Geen actieve verbinding met Home Assistant.";
-      this._renderResultsArea();
+      this._refreshSingleSearchRow(item);
       return;
     }
 
-    let entryId = this._getActiveConfigEntryId();
-    if (!entryId && this._autoEntryPromise) {
-      entryId = await this._autoEntryPromise;
-    }
+    const entryId = await this._ensureEntryIdForAction();
 
     let payload;
     try {
@@ -1716,14 +3337,14 @@ export class SpotterrCard extends BaseElement {
         err,
         "Ongeldige aanvraaggegevens. Aanvraag niet verstuurd."
       );
-      this._renderResultsArea();
+      this._refreshSingleSearchRow(item);
       return;
     }
 
     state.submitting = true;
     state.requestError = "";
     state.successMessage = "";
-    this._renderResultsArea();
+    this._refreshSingleSearchRow(item);
 
     try {
       await this._hass.callWS({
@@ -1731,6 +3352,7 @@ export class SpotterrCard extends BaseElement {
         domain: "overseerr",
         service: "request_media",
         service_data: payload,
+        return_response: true,
       });
 
       state.pendingConfirm = null;
@@ -1739,10 +3361,12 @@ export class SpotterrCard extends BaseElement {
       state.customError = "";
       state.requestError = "";
 
+      this._updateLocalStatusAfterRequest(item, payload);
+      this._requestsDirty = true;
+
       if (item.mediaType === "tv") {
         state.successMessage = `${formatSeasonsLabel(payload.seasons)} aangevraagd`;
       } else {
-        state.movieRequested = true;
         state.successMessage = "Film aangevraagd";
       }
     } catch (err) {
@@ -1752,7 +3376,7 @@ export class SpotterrCard extends BaseElement {
       );
     } finally {
       state.submitting = false;
-      this._renderResultsArea();
+      this._refreshSingleSearchRow(item);
     }
   }
 }
