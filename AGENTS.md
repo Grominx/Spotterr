@@ -8,8 +8,9 @@ Deze richtlijnen gelden blijvend voor elke wijziging in deze repository:
   - Eerste regel van maximaal 65 tekens (zodat GitHub de PR-titel nooit met `...` afbreekt).
   - Gevolgd door precies één lege regel.
   - Gevolgd door een nette Nederlandse opsomming met bulletpoints van alle wijzigingen.
-- **Geen gevoelige gegevens:** plaats nooit persoonlijke URL's, IP-adressen, API-keys of `config_entry_id`'s in code, voorbeelden of documentatie.
+- **Strikte privacyregel:** plaats nooit persoonsnamen, e-mailadressen, echte IP-adressen, lokale gebruikerspaden, API-keys, `config_entry_id`'s of herleidbare privé-informatie in code, commentaar, `README.md`, `AGENTS.md` of commitberichten. Gebruik in documentatie uitsluitend generieke placeholders zoals `http://SEERR-IP:5055` en `JOUW_SEERR_API_KEY`.
 - **Puur ES Module JavaScript:** schrijf standaard modern JavaScript (ES Module Web Component) zonder externe npm-dependencies en zonder build-stap.
 - **Veilige DOM-opbouw:** bouw alle DOM-elementen veilig op (`createElement`, `textContent`) of pas strikte HTML-escaping toe voor alle data uit API-antwoorden. Gebruik nooit ongeschoonde `innerHTML`-injectie.
 - **Geen "Alle seizoenen"-knop:** behoud voor series de nadruk op *Seizoen 1* en gericht losse seizoenen kiezen met verplichte inline bevestiging.
 - **Harde veiligheidsrem bij series:** verstuur bij `media_type === "tv"` nooit een `overseerr.request_media`-aanroep zonder een niet-lege `seasons`-array van positieve gehele getallen (`>= 1`). Gooi anders direct een fout vóór de WebSocket-aanroep.
+- **Altijd `return_response: true`:** geef bij zowel `overseerr.request_media` als `overseerr.get_requests` (en bij `overseerr.search_media` en `rest_command`) altijd `return_response: true` mee in de `hass.callWS`-aanroep.
