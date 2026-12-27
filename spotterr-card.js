@@ -1,6 +1,7 @@
-export const CARD_VERSION = "0.3.0";
+export const CARD_VERSION = "0.3.1";
 const CARD_TAG = "spotterr-card";
 const DEFAULT_TITLE = "Spotterr";
+const DEFAULT_SHOW_LOGO = true;
 const DEFAULT_MAX_RESULTS = 8;
 const DEFAULT_DETAILS_REST_COMMAND = "spotterr_media_details";
 const MIN_MAX_RESULTS = 1;
@@ -891,16 +892,33 @@ const CARD_STYLES = `
   .card-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .card-logo {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .card-logo svg {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
 
   .card-title {
     margin: 0;
     font-size: 1.15rem;
     font-weight: 600;
-    line-height: 1.3;
+    line-height: 1.25;
     color: var(--primary-text-color);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .search-form {
@@ -1533,6 +1551,15 @@ const CARD_STYLES = `
       padding: 12px;
     }
 
+    .card-header {
+      gap: 8px;
+    }
+
+    .card-logo {
+      width: 28px;
+      height: 28px;
+    }
+
     .result-row {
       gap: 10px;
     }
@@ -1558,6 +1585,7 @@ export class SpotterrCard extends BaseElement {
   static getStubConfig() {
     return {
       title: DEFAULT_TITLE,
+      show_logo: DEFAULT_SHOW_LOGO,
       max_results: DEFAULT_MAX_RESULTS,
       details_rest_command: DEFAULT_DETAILS_REST_COMMAND,
     };
@@ -1571,6 +1599,13 @@ export class SpotterrCard extends BaseElement {
           default: DEFAULT_TITLE,
           selector: {
             text: {},
+          },
+        },
+        {
+          name: "show_logo",
+          default: DEFAULT_SHOW_LOGO,
+          selector: {
+            boolean: {},
           },
         },
         {
@@ -1603,6 +1638,7 @@ export class SpotterrCard extends BaseElement {
       computeLabel: (schema) => {
         const labels = {
           title: "Titel",
+          show_logo: "Logo tonen",
           config_entry_id: "Seerr-instantie",
           max_results: "Maximaal aantal resultaten",
           details_rest_command: "REST-commando voor details",
@@ -1612,6 +1648,7 @@ export class SpotterrCard extends BaseElement {
       computeHelper: (schema) => {
         const helpers = {
           title: "Optionele koptekst van de kaart (standaard: Spotterr).",
+          show_logo: "Toon het Spotterr-logo links naast de kaarttitel (standaard ingeschakeld).",
           config_entry_id:
             "Optioneel. Laat leeg om automatisch de eerste geladen Seerr-integratie te gebruiken.",
           max_results: "Maximaal aantal getoonde zoekresultaten (1 t/m 20, standaard 8).",
@@ -1630,6 +1667,7 @@ export class SpotterrCard extends BaseElement {
     this._hass = null;
     this._config = {
       title: DEFAULT_TITLE,
+      show_logo: DEFAULT_SHOW_LOGO,
       config_entry_id: "",
       max_results: DEFAULT_MAX_RESULTS,
       details_rest_command: DEFAULT_DETAILS_REST_COMMAND,
@@ -1673,6 +1711,11 @@ export class SpotterrCard extends BaseElement {
         ? DEFAULT_TITLE
         : String(config.title).trim();
 
+    const showLogo =
+      config.show_logo === undefined || config.show_logo === null
+        ? DEFAULT_SHOW_LOGO
+        : Boolean(config.show_logo);
+
     const configEntryId =
       typeof config.config_entry_id === "string"
         ? config.config_entry_id.trim()
@@ -1690,6 +1733,7 @@ export class SpotterrCard extends BaseElement {
 
     this._config = {
       title,
+      show_logo: showLogo,
       config_entry_id: configEntryId,
       max_results: maxResults,
       details_rest_command: detailsRestCommand,
@@ -2012,6 +2056,62 @@ export class SpotterrCard extends BaseElement {
     this._searchRowEls.set(item.key, replacement);
   }
 
+  _createLogoElement() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const wrap = document.createElement("span");
+    wrap.className = "card-logo";
+    wrap.setAttribute("aria-hidden", "true");
+
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 32 32");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("focusable", "false");
+
+    // Dark anthracite rounded square with subtle border for dark HA themes
+    const bg = document.createElementNS(svgNS, "rect");
+    bg.setAttribute("x", "0.75");
+    bg.setAttribute("y", "0.75");
+    bg.setAttribute("width", "30.5");
+    bg.setAttribute("height", "30.5");
+    bg.setAttribute("rx", "7.25");
+    bg.setAttribute("fill", "#17191B");
+    bg.setAttribute("stroke", "rgba(255,255,255,0.08)");
+    bg.setAttribute("stroke-width", "1.25");
+
+    // White magnifying glass lens
+    const lens = document.createElementNS(svgNS, "circle");
+    lens.setAttribute("cx", "14.2");
+    lens.setAttribute("cy", "14.2");
+    lens.setAttribute("r", "7.2");
+    lens.setAttribute("stroke", "#FFFFFF");
+    lens.setAttribute("stroke-width", "2.4");
+
+    // Diagonal straight handle with equal stroke width and rounded cap
+    const handle = document.createElementNS(svgNS, "line");
+    handle.setAttribute("x1", "19.4");
+    handle.setAttribute("y1", "19.4");
+    handle.setAttribute("x2", "24.8");
+    handle.setAttribute("y2", "24.8");
+    handle.setAttribute("stroke", "#FFFFFF");
+    handle.setAttribute("stroke-width", "2.4");
+    handle.setAttribute("stroke-linecap", "round");
+
+    // Warm Plex-orange rounded play triangle centered in the lens
+    const play = document.createElementNS(svgNS, "path");
+    play.setAttribute(
+      "d",
+      "M 12.1 12.0 Q 12.1 11.0 13.0 11.5 L 16.7 13.7 Q 17.6 14.2 16.7 14.7 L 13.0 16.9 Q 12.1 17.4 12.1 16.4 Z"
+    );
+    play.setAttribute("fill", "#E5A00D");
+
+    svg.appendChild(bg);
+    svg.appendChild(lens);
+    svg.appendChild(handle);
+    svg.appendChild(play);
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
   _ensureShell() {
     if (this._shellBuilt || !this.shadowRoot) {
       return;
@@ -2027,8 +2127,10 @@ export class SpotterrCard extends BaseElement {
     // Header
     const header = document.createElement("div");
     header.className = "card-header";
+    const logoWrap = this._createLogoElement();
     const titleEl = document.createElement("h2");
     titleEl.className = "card-title";
+    header.appendChild(logoWrap);
     header.appendChild(titleEl);
 
     // Entry notice banner
@@ -2134,6 +2236,7 @@ export class SpotterrCard extends BaseElement {
 
     this._refs = {
       header,
+      logoWrap,
       titleEl,
       entryBanner,
       searchInput,
@@ -2158,7 +2261,10 @@ export class SpotterrCard extends BaseElement {
       return;
     }
     const hasTitle = Boolean(this._config.title);
-    this._refs.header.hidden = !hasTitle;
+    const showLogo = Boolean(this._config.show_logo);
+    this._refs.header.hidden = !hasTitle && !showLogo;
+    this._refs.logoWrap.hidden = !showLogo;
+    this._refs.titleEl.hidden = !hasTitle;
     this._refs.titleEl.textContent = this._config.title;
   }
 
