@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Spotterr logo" width="140">
+</p>
+
 # Spotterr
 
 Spotterr is een lichtgewicht, Nederlandstalige custom Lovelace-kaart (`custom:spotterr-card`) voor Home Assistant waarmee je vanuit één strak zoek- en aanvraagscherm films en series zoekt via de officiële Seerr-integratie en gericht losse seizoenen aanvraagt.
@@ -38,6 +42,7 @@ Spotterr is een lichtgewicht, Nederlandstalige custom Lovelace-kaart (`custom:sp
 ```yaml
 type: custom:spotterr-card
 title: Spotterr
+show_logo: true
 max_results: 8
 details_rest_command: spotterr_media_details
 ```
@@ -47,6 +52,7 @@ details_rest_command: spotterr_media_details
 | Optie | Type | Standaard | Omschrijving |
 | --- | --- | --- | --- |
 | `title` | string | `Spotterr` | Optionele koptekst boven de kaart. |
+| `show_logo` | boolean | `true` | Toon het compacte Spotterr-logo (inline SVG) links naast de kaarttitel. |
 | `config_entry_id` | string | *(automatisch)* | Optionele Seerr-instantie. Laat leeg om automatisch de eerste geladen Seerr-integratie te gebruiken, of kies deze via de visuele kaarteditor (aanbevolen zonder beheerdersrechten of bij meerdere instanties). |
 | `max_results` | integer | `8` | Maximaal aantal getoonde zoekresultaten (`1` t/m `20`). |
 | `details_rest_command` | string | `spotterr_media_details` | Optionele naam van een Home Assistant `rest_command` voor NAS- en wachtrijstatus, seizoens-chips (incl. aangekondigde seizoenen), speelduur, genres, cast en trailer. Laat leeg of ongedefinieerd om geruisloos de basisweergave te gebruiken. |
